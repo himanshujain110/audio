@@ -56,7 +56,7 @@ app.get("/api/recordings", async (_req, res) => {
 });
 
 if (config.storageMode === "local") {
-  app.use("/recordings", (req, res, next) => {
+  app.use("/recordings", (_req, res, next) => {
     try {
       ensureRecordingsDir();
     } catch (err) {
