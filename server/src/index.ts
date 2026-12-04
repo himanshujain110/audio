@@ -13,9 +13,17 @@ import type {
 } from "./types/call.js";
 
 const CLIENT_DIR = path.resolve(SERVER_ROOT, "../client");
+const onVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
 function ensureRecordingsDir(): void {
-  fs.mkdirSync(config.recordingsDir, { recursive: true });
+  try {
+    fs.mkdirSync(config.recordingsDir, { recursive: true });
+  } catch (err) {
+    console.error(
+      `[storage] could not create recordings dir ${config.recordingsDir}`,
+      err,
+    );
+  }
 }
 
 ensureRecordingsDir();
@@ -76,11 +84,14 @@ io.on("connection", (socket) => {
   callManager.attach(socket);
 });
 
-httpServer.listen(config.port, () => {
-  console.log(`Audio call server listening on http://localhost:${config.port}`);
-  console.log(`  client dir     : ${CLIENT_DIR}`);
-  console.log(`  recordings dir : ${config.recordingsDir}`);
-  console.log(`  storage mode   : ${config.storageMode}`);
-});
+if (!onVercel) {
+  httpServer.listen(config.port, () => {
+    console.log(`Audio call server listening on http://localhost:${config.port}`);
+    console.log(`  client dir     : ${CLIENT_DIR}`);
+    console.log(`  recordings dir : ${config.recordingsDir}`);
+    console.log(`  storage mode   : ${config.storageMode}`);
+  });
+}
 
 export { app, io, httpServer, callManager, storage };
+export default httpServer;

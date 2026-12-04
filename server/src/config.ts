@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
@@ -85,7 +86,11 @@ function loadConfig(): AppConfig {
     throw new Error(`PORT must be an integer 1–65535, got "${process.env.PORT}"`);
   }
 
-  const recordingsDirRaw = process.env.RECORDINGS_DIR || "./recordings";
+  // Vercel /var/task is read-only — use /tmp unless RECORDINGS_DIR is absolute
+  const onVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+  const recordingsDirRaw =
+    process.env.RECORDINGS_DIR ||
+    (onVercel ? path.join(os.tmpdir(), "recordings") : "./recordings");
   const recordingsDir = path.isAbsolute(recordingsDirRaw)
     ? recordingsDirRaw
     : path.resolve(SERVER_ROOT, recordingsDirRaw);
