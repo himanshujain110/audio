@@ -56,16 +56,6 @@ app.get("/api/recordings", async (_req, res) => {
 });
 
 if (config.storageMode === "local") {
-  app.use("/recordings", (_req, res, next) => {
-    try {
-      ensureRecordingsDir();
-    } catch (err) {
-      console.error("[api] failed to create recordings dir", err);
-      res.status(500).json({ error: "Recordings directory unavailable" });
-      return;
-    }
-    next();
-  });
   app.use(
     "/recordings",
     express.static(config.recordingsDir, {
