@@ -1,4 +1,5 @@
-import fs from "node:fs/promises";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import {
   GetObjectCommand,
@@ -21,9 +22,14 @@ function isAudioFile(name: string): boolean {
   return AUDIO_EXT.has(path.extname(name).toLowerCase());
 }
 
+function ensureDirSync(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
 async function listLocalCallDirs(root: string): Promise<string[]> {
   try {
-    const entries = await fs.readdir(root, { withFileTypes: true });
+    ensureDirSync(root);
+    const entries = await fsp.readdir(root, { withFileTypes: true });
     return entries.filter((e) => e.isDirectory()).map((e) => e.name);
   } catch {
     return [];
@@ -38,7 +44,7 @@ async function readLocalCall(
   const dir = path.join(root, callId);
   let entries;
   try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
+    entries = await fsp.readdir(dir, { withFileTypes: true });
   } catch {
     return null;
   }
@@ -49,7 +55,7 @@ async function readLocalCall(
   for (const entry of entries) {
     if (!entry.isFile() || !isAudioFile(entry.name)) continue;
     const full = path.join(dir, entry.name);
-    const st = await fs.stat(full);
+    const st = await fsp.stat(full);
     if (st.size <= 0) continue;
     files.push({
       name: entry.name,
@@ -67,13 +73,17 @@ async function readLocalCall(
 
 /** Files already on disk — listing only. */
 export class LocalStorageService implements StorageService {
-  constructor(private readonly root: string) {}
+  constructor(private readonly root: string) {
+    ensureDirSync(root);
+  }
 
   async saveCallRecordings(callId: string): Promise<void> {
+    ensureDirSync(path.join(this.root, callId));
     console.log(`[storage] local keep recordings/${callId}/`);
   }
 
   async listRecordings(): Promise<RecordingInfo[]> {
+    ensureDirSync(this.root);
     const callIds = await listLocalCallDirs(this.root);
     const results: RecordingInfo[] = [];
 
@@ -118,10 +128,11 @@ export class S3StorageService implements StorageService {
   }
 
   async saveCallRecordings(callId: string): Promise<void> {
+    ensureDirSync(config.recordingsDir);
     const dir = path.join(config.recordingsDir, callId);
     let entries;
     try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
+      entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (err) {
       console.warn(`[storage] nothing to upload for ${callId}`, err);
       return;
@@ -136,7 +147,7 @@ export class S3StorageService implements StorageService {
     try {
       for (const file of files) {
         const full = path.join(dir, file.name);
-        const body = await fs.readFile(full);
+        const body = await fsp.readFile(full);
         await this.client.send(
           new PutObjectCommand({
             Bucket: this.bucket,
@@ -149,7 +160,7 @@ export class S3StorageService implements StorageService {
       }
 
       // Delete local folder only after every file uploaded
-      await fs.rm(dir, { recursive: true, force: true });
+      await fsp.rm(dir, { recursive: true, force: true });
       console.log(`[storage] removed local ${dir}`);
     } catch (err) {
       console.error(

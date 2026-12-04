@@ -14,7 +14,11 @@ import type {
 
 const CLIENT_DIR = path.resolve(SERVER_ROOT, "../client");
 
-fs.mkdirSync(config.recordingsDir, { recursive: true });
+function ensureRecordingsDir(): void {
+  fs.mkdirSync(config.recordingsDir, { recursive: true });
+}
+
+ensureRecordingsDir();
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -42,6 +46,7 @@ app.get("/health", (_req, res) => {
 
 app.get("/api/recordings", async (_req, res) => {
   try {
+    ensureRecordingsDir();
     const recordings = await storage.listRecordings();
     res.json({ recordings });
   } catch (err) {
@@ -51,6 +56,16 @@ app.get("/api/recordings", async (_req, res) => {
 });
 
 if (config.storageMode === "local") {
+  app.use("/recordings", (req, res, next) => {
+    try {
+      ensureRecordingsDir();
+    } catch (err) {
+      console.error("[api] failed to create recordings dir", err);
+      res.status(500).json({ error: "Recordings directory unavailable" });
+      return;
+    }
+    next();
+  });
   app.use(
     "/recordings",
     express.static(config.recordingsDir, {
