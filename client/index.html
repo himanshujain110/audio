@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c1218" />
+    <title>Audio Call</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="stage">
+      <div class="phone" id="phone">
+        <div class="phone-notch" aria-hidden="true"></div>
+
+        <header class="status-bar" aria-hidden="true">
+          <span id="clockLabel" class="status-time">--:--</span>
+        </header>
+
+        <!-- Login -->
+        <section id="loginPanel" class="screen login-screen">
+          <div class="login-hero">
+            <div class="logo-mark" aria-hidden="true"></div>
+            <h1>Audio Call</h1>
+            <p class="hint">Sign in with a short userId to start talking.</p>
+          </div>
+          <form id="loginForm" class="login-form">
+            <label class="field">
+              <span>User ID</span>
+              <input
+                id="userIdInput"
+                type="text"
+                maxlength="32"
+                autocomplete="username"
+                placeholder="e.g. alice"
+                required
+              />
+            </label>
+            <button type="submit" class="btn primary block">Continue</button>
+            <p id="loginError" class="error" hidden></p>
+          </form>
+        </section>
+
+        <!-- Main app (after login) -->
+        <section id="mainPanel" class="screen app-screen" hidden>
+          <div class="app-top">
+            <div class="profile-chip">
+              <span id="selfAvatar" class="avatar self-avatar">?</span>
+              <div>
+                <p class="chip-label">Signed in</p>
+                <p class="chip-name" id="selfId">—</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab-panels">
+            <!-- Contacts -->
+            <div id="tabContacts" class="tab-panel active" data-tab="contacts">
+              <div class="section-head">
+                <h2>Contacts</h2>
+                <span id="onlineCount" class="count-pill">0</span>
+              </div>
+              <p id="onlineEmpty" class="hint empty-hint">Waiting for people to join…</p>
+              <ul id="onlineList" class="contact-list" aria-live="polite"></ul>
+            </div>
+
+            <!-- Dial -->
+            <div id="tabDial" class="tab-panel" data-tab="dial" hidden>
+              <div id="dialer" class="dialer">
+                <div class="section-head">
+                  <h2>Dial</h2>
+                </div>
+                <form id="callForm" class="dial-form">
+                  <label class="field">
+                    <span>Call user</span>
+                    <input
+                      id="targetInput"
+                      type="text"
+                      maxlength="32"
+                      placeholder="userId"
+                      required
+                    />
+                  </label>
+                  <button id="callBtn" type="submit" class="btn primary block call-fab">
+                    Place call
+                  </button>
+                </form>
+                <p id="callStatus" class="status-line" aria-live="polite"></p>
+              </div>
+            </div>
+
+            <!-- Records -->
+            <div id="tabRecords" class="tab-panel" data-tab="records" hidden>
+              <div id="recordingsPanel" class="records">
+                <div class="section-head">
+                  <h2>Records</h2>
+                  <button id="refreshRecordingsBtn" type="button" class="btn ghost compact">
+                    Refresh
+                  </button>
+                </div>
+                <p id="recordingsEmpty" class="hint empty-hint">
+                  No records yet. Finish a call to save audio.
+                </p>
+                <div id="recordingsList" class="recordings"></div>
+              </div>
+            </div>
+          </div>
+
+          <nav class="tab-bar" aria-label="Main">
+            <button type="button" class="tab-btn active" data-tab-btn="contacts">
+              <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="8" r="3.25" fill="none" stroke="currentColor" stroke-width="1.8" />
+                <path
+                  d="M5.5 19.5c.8-3.4 3.3-5 6.5-5s5.7 1.6 6.5 5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+              Contacts
+            </button>
+            <button type="button" class="tab-btn" data-tab-btn="dial">
+              <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M7.2 3.8c.5-.5 1.3-.5 1.7.1l1.4 2.1c.3.5.2 1.2-.2 1.6l-1 1c1.2 2.4 3.1 4.2 5.5 5.5l1-1c.4-.4 1.1-.5 1.6-.2l2.1 1.4c.6.4.6 1.2.1 1.7l-1.3 1.3c-.5.5-1.2.7-1.9.5-3.3-.8-6.3-2.9-8.7-5.3S4.1 8.3 3.3 5c-.2-.7 0-1.4.5-1.9l1.4-1.3z"
+                  fill="currentColor"
+                />
+              </svg>
+              Dial
+            </button>
+            <button type="button" class="tab-btn" data-tab-btn="records">
+              <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect
+                  x="4.5"
+                  y="5.5"
+                  width="15"
+                  height="13"
+                  rx="2.2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                />
+                <path
+                  d="M8 10h8M8 13.5h5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+              Records
+            </button>
+          </nav>
+        </section>
+
+        <!-- Outgoing call overlay -->
+        <div id="outgoingPanel" class="call-overlay" hidden>
+          <p class="label">Calling</p>
+          <div id="outgoingAvatar" class="avatar xl pulse-ring">?</div>
+          <p id="outgoingTarget" class="peer"></p>
+          <p class="pulse">Ringing…</p>
+          <button id="cancelBtn" type="button" class="btn circle danger" title="Cancel">
+            ✕
+          </button>
+        </div>
+
+        <!-- In-call overlay -->
+        <div id="inCallPanel" class="call-overlay in-call" hidden>
+          <p class="label">In call</p>
+          <div id="inCallAvatar" class="avatar xl">?</div>
+          <p id="inCallPeer" class="peer"></p>
+          <p id="callTimer" class="timer">00:00</p>
+          <div class="call-actions">
+            <button id="muteBtn" type="button" class="btn circle ghost" title="Mute">
+              Mic
+            </button>
+            <button id="endBtn" type="button" class="btn circle danger" title="End Call">
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <!-- Incoming call overlay -->
+        <div
+          id="incomingBanner"
+          class="call-overlay incoming"
+          hidden
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="incomingTitle"
+        >
+          <p class="label">Incoming call</p>
+          <div id="incomingAvatar" class="avatar xl pulse-ring">?</div>
+          <p id="incomingTitle" class="peer">
+            <span id="incomingFrom"></span>
+          </p>
+          <div class="call-actions">
+            <button id="cutBtn" type="button" class="btn circle danger" title="Cut Call">
+              ✕
+            </button>
+            <button id="pickupBtn" type="button" class="btn circle success" title="Pick Up">
+              ✓
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <audio id="remoteAudio" autoplay playsinline></audio>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

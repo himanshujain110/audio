@@ -1,0 +1,889 @@
+(() => {
+  "use strict";
+
+  const els = {
+    clockLabel: document.getElementById("clockLabel"),
+    loginPanel: document.getElementById("loginPanel"),
+    loginForm: document.getElementById("loginForm"),
+    userIdInput: document.getElementById("userIdInput"),
+    loginError: document.getElementById("loginError"),
+    mainPanel: document.getElementById("mainPanel"),
+    selfId: document.getElementById("selfId"),
+    selfAvatar: document.getElementById("selfAvatar"),
+    dialer: document.getElementById("dialer"),
+    callForm: document.getElementById("callForm"),
+    targetInput: document.getElementById("targetInput"),
+    callBtn: document.getElementById("callBtn"),
+    callStatus: document.getElementById("callStatus"),
+    outgoingPanel: document.getElementById("outgoingPanel"),
+    outgoingTarget: document.getElementById("outgoingTarget"),
+    outgoingAvatar: document.getElementById("outgoingAvatar"),
+    cancelBtn: document.getElementById("cancelBtn"),
+    inCallPanel: document.getElementById("inCallPanel"),
+    inCallPeer: document.getElementById("inCallPeer"),
+    inCallAvatar: document.getElementById("inCallAvatar"),
+    callTimer: document.getElementById("callTimer"),
+    muteBtn: document.getElementById("muteBtn"),
+    endBtn: document.getElementById("endBtn"),
+    incomingBanner: document.getElementById("incomingBanner"),
+    incomingFrom: document.getElementById("incomingFrom"),
+    incomingAvatar: document.getElementById("incomingAvatar"),
+    pickupBtn: document.getElementById("pickupBtn"),
+    cutBtn: document.getElementById("cutBtn"),
+    recordingsList: document.getElementById("recordingsList"),
+    recordingsEmpty: document.getElementById("recordingsEmpty"),
+    refreshRecordingsBtn: document.getElementById("refreshRecordingsBtn"),
+    onlineCount: document.getElementById("onlineCount"),
+    onlineEmpty: document.getElementById("onlineEmpty"),
+    onlineList: document.getElementById("onlineList"),
+    remoteAudio: document.getElementById("remoteAudio"),
+  };
+
+  function initials(name) {
+    const s = String(name || "?").trim();
+    if (!s) return "?";
+    const parts = s.split(/[\s_-]+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return s.slice(0, 2).toUpperCase();
+  }
+
+  function setAvatar(el, name) {
+    if (el) el.textContent = initials(name);
+  }
+
+  function tickClock() {
+    if (!els.clockLabel) return;
+    const d = new Date();
+    els.clockLabel.textContent = d.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }
+  tickClock();
+  setInterval(tickClock, 15_000);
+
+  function switchTab(tab) {
+    document.querySelectorAll(".tab-panel").forEach((panel) => {
+      panel.hidden = panel.dataset.tab !== tab;
+      panel.classList.toggle("active", panel.dataset.tab === tab);
+    });
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tabBtn === tab);
+    });
+  }
+
+  document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tabBtn));
+  });
+
+  const socket = io({ transports: ["websocket", "polling"] });
+
+  const state = {
+    userId: null,
+    iceServers: [],
+    callId: null,
+    peerId: null,
+    role: null,
+    muted: false,
+    timerStartedAt: null,
+    timerInterval: null,
+    pc: null,
+    localStream: null,
+    remoteDescriptionSet: false,
+    pendingIce: [],
+    /** Prevents duplicate hangup emits / UI resets */
+    ending: false,
+    recordingsRefreshTimer: null,
+    /** Last presence snapshot for re-paint */
+    lastOnlineUsers: [],
+  };
+
+  function isActiveCall(callId) {
+    return Boolean(callId && state.callId === callId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ringtone (Web Audio API)
+  // ---------------------------------------------------------------------------
+
+  let audioCtx = null;
+  let ringtoneTimer = null;
+  let ringtoneNodes = [];
+
+  function ensureAudioCtx() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === "suspended") {
+      void audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  function stopRingtone() {
+    if (ringtoneTimer) {
+      clearInterval(ringtoneTimer);
+      ringtoneTimer = null;
+    }
+    for (const node of ringtoneNodes) {
+      try {
+        node.stop?.();
+        node.disconnect?.();
+      } catch {
+        /* already stopped */
+      }
+    }
+    ringtoneNodes = [];
+  }
+
+  function playRingBurst(ctx) {
+    const now = ctx.currentTime;
+    const freqs = [880, 988];
+    for (const freq of freqs) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.4);
+      ringtoneNodes.push(osc, gain);
+    }
+  }
+
+  function startRingtone() {
+    stopRingtone();
+    const ctx = ensureAudioCtx();
+    playRingBurst(ctx);
+    ringtoneTimer = setInterval(() => playRingBurst(ctx), 1800);
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI helpers
+  // ---------------------------------------------------------------------------
+
+
+  function setCallStatus(text, kind = "") {
+    els.callStatus.textContent = text || "";
+    els.callStatus.className = `status-line${kind ? ` ${kind}` : ""}`;
+  }
+
+  function showLoginError(message) {
+    els.loginError.hidden = !message;
+    els.loginError.textContent = message || "";
+  }
+
+  function formatTimer(ms) {
+    const total = Math.floor(ms / 1000);
+    const m = String(Math.floor(total / 60)).padStart(2, "0");
+    const s = String(total % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  function startTimer() {
+    stopTimer();
+    state.timerStartedAt = Date.now();
+    els.callTimer.textContent = "00:00";
+    state.timerInterval = setInterval(() => {
+      els.callTimer.textContent = formatTimer(Date.now() - state.timerStartedAt);
+    }, 250);
+  }
+
+  function stopTimer() {
+    if (state.timerInterval) {
+      clearInterval(state.timerInterval);
+      state.timerInterval = null;
+    }
+    state.timerStartedAt = null;
+  }
+
+  function setMuted(muted) {
+    state.muted = muted;
+    els.muteBtn.setAttribute("aria-pressed", muted ? "true" : "false");
+    els.muteBtn.textContent = muted ? "Muted" : "Mic";
+    if (state.localStream) {
+      for (const track of state.localStream.getAudioTracks()) {
+        track.enabled = !muted;
+      }
+    }
+  }
+
+  function showOutgoing(peerId) {
+    els.outgoingPanel.hidden = false;
+    els.inCallPanel.hidden = true;
+    els.incomingBanner.hidden = true;
+    els.outgoingTarget.textContent = peerId;
+    setAvatar(els.outgoingAvatar, peerId);
+  }
+
+  function showIncoming(from) {
+    els.incomingFrom.textContent = from;
+    els.incomingBanner.hidden = false;
+    setAvatar(els.incomingAvatar, from);
+    startRingtone();
+  }
+
+  function hideIncoming() {
+    els.incomingBanner.hidden = true;
+    stopRingtone();
+  }
+
+  function showInCall(peerId) {
+    hideIncoming();
+    els.outgoingPanel.hidden = true;
+    els.inCallPanel.hidden = false;
+    els.inCallPeer.textContent = peerId;
+    setAvatar(els.inCallAvatar, peerId);
+    setMuted(false);
+    startTimer();
+  }
+
+  function resetCallUi(statusText = "", kind = "") {
+    stopRingtone();
+    stopTimer();
+    hideIncoming();
+    els.outgoingPanel.hidden = true;
+    els.inCallPanel.hidden = true;
+    els.callBtn.disabled = false;
+    els.pickupBtn.disabled = false;
+    setMuted(false);
+    state.callId = null;
+    state.peerId = null;
+    state.role = null;
+    setCallStatus(statusText, kind);
+    renderOnlineUsers(state.lastOnlineUsers);
+  }
+
+  function stopLocalStream() {
+    if (!state.localStream) return;
+    for (const track of state.localStream.getTracks()) track.stop();
+    state.localStream = null;
+  }
+
+  function cleanupPeerConnection() {
+    state.remoteDescriptionSet = false;
+    state.pendingIce = [];
+    if (state.pc) {
+      try {
+        state.pc.onicecandidate = null;
+        state.pc.ontrack = null;
+        state.pc.onconnectionstatechange = null;
+        state.pc.close();
+      } catch {
+        /* ignore */
+      }
+      state.pc = null;
+    }
+    els.remoteAudio.srcObject = null;
+  }
+
+  function cleanupMedia() {
+    cleanupPeerConnection();
+    stopLocalStream();
+  }
+
+  function micErrorMessage(err) {
+    const name = err?.name || "";
+    if (!window.isSecureContext) {
+      return "Microphone needs HTTPS or localhost (open via https:// or http://localhost)";
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      return "This browser cannot access the microphone";
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return "No microphone found";
+    }
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return "Microphone is in use by another app";
+    }
+    if (name === "OverconstrainedError") {
+      return "Microphone settings not supported";
+    }
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return "Microphone blocked — allow it for this site in browser settings";
+    }
+    return err?.message || "Microphone access failed";
+  }
+
+  /**
+   * Must run from a click/tap on Safari/macOS. Socket callbacks are not a gesture.
+   */
+  async function acquireMicrophone() {
+    const live = state.localStream
+      ?.getAudioTracks()
+      .some((t) => t.readyState === "live");
+    if (live) return state.localStream;
+
+    stopLocalStream();
+
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      throw Object.assign(new Error(micErrorMessage({})), {
+        name: "SecurityError",
+      });
+    }
+
+    const attempts = [
+      {
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      },
+      { audio: true, video: false },
+    ];
+
+    let lastErr;
+    for (const constraints of attempts) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        state.localStream = stream;
+        return stream;
+      } catch (err) {
+        lastErr = err;
+        if (
+          err?.name === "NotAllowedError" ||
+          err?.name === "PermissionDeniedError" ||
+          err?.name === "NotFoundError"
+        ) {
+          break;
+        }
+      }
+    }
+    throw lastErr || new Error("Microphone access failed");
+  }
+
+  function renderOnlineUsers(users) {
+    const list = Array.isArray(users) ? users : [];
+    state.lastOnlineUsers = list;
+    els.onlineList.innerHTML = "";
+
+    const others = list.filter((entry) => entry.userId !== state.userId);
+    els.onlineCount.textContent = String(others.length);
+
+    if (!others.length) {
+      els.onlineEmpty.hidden = false;
+      els.onlineEmpty.textContent = state.userId
+        ? "No one else here yet."
+        : "No contacts yet.";
+      return;
+    }
+
+    els.onlineEmpty.hidden = true;
+
+    for (const entry of others) {
+      const userId = entry.userId;
+      const busy = Boolean(entry.busy);
+
+      const li = document.createElement("li");
+      li.className = "online-item";
+
+      const left = document.createElement("div");
+      left.className = "online-user";
+
+      const wrap = document.createElement("div");
+      wrap.className = "avatar-wrap";
+      const av = document.createElement("span");
+      av.className = "avatar";
+      av.textContent = initials(userId);
+      const dot = document.createElement("span");
+      dot.className = `online-dot${busy ? " busy" : ""}`;
+      dot.title = busy ? "In a call" : "Available";
+      wrap.append(av, dot);
+
+      const name = document.createElement("div");
+      name.className = "online-name";
+      name.textContent = userId;
+
+      left.append(wrap, name);
+      li.append(left);
+
+      if (!busy && !state.callId) {
+        const callBtn = document.createElement("button");
+        callBtn.type = "button";
+        callBtn.className = "btn primary compact";
+        callBtn.textContent = "Call";
+        callBtn.addEventListener("click", () => {
+          els.targetInput.value = userId;
+          switchTab("dial");
+          if (!state.callId) {
+            els.callForm.requestSubmit();
+          }
+        });
+        li.append(callBtn);
+      } else if (busy) {
+        const badge = document.createElement("span");
+        badge.className = "busy-badge";
+        badge.textContent = "Busy";
+        li.append(badge);
+      }
+
+      els.onlineList.append(li);
+    }
+  }
+
+  function scheduleRecordingsRefresh(delayMs = 1200) {
+    if (state.recordingsRefreshTimer) {
+      clearTimeout(state.recordingsRefreshTimer);
+    }
+    state.recordingsRefreshTimer = setTimeout(() => {
+      state.recordingsRefreshTimer = null;
+      void loadRecordings();
+    }, delayMs);
+  }
+
+  function endLocalCall(statusText, kind) {
+    if (state.ending && !state.callId && !state.pc) {
+      if (statusText) setCallStatus(statusText, kind);
+      return;
+    }
+    state.ending = true;
+    cleanupMedia();
+    resetCallUi(statusText, kind);
+    state.ending = false;
+    // Give the server a moment to finalize + merge recordings
+    scheduleRecordingsRefresh();
+  }
+
+  function hangupAndReset(statusText, kind) {
+    const callId = state.callId;
+    if (callId && !state.ending) {
+      socket.emit("call:end", { callId });
+    }
+    endLocalCall(statusText, kind);
+  }
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatWhen(ms) {
+    try {
+      return new Date(ms).toLocaleString();
+    } catch {
+      return "";
+    }
+  }
+
+  async function loadRecordings() {
+    if (!els.recordingsList) return;
+    try {
+      const res = await fetch("/api/recordings");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      renderRecordings(data.recordings || []);
+    } catch (err) {
+      console.warn("loadRecordings failed", err);
+      els.recordingsEmpty.hidden = false;
+      els.recordingsEmpty.textContent = "Could not load records.";
+      els.recordingsList.innerHTML = "";
+    }
+  }
+
+  function renderRecordings(recordings) {
+    els.recordingsList.innerHTML = "";
+    if (!recordings.length) {
+      els.recordingsEmpty.hidden = false;
+      els.recordingsEmpty.textContent =
+        "No records yet. Finish a call to save audio.";
+      return;
+    }
+
+    els.recordingsEmpty.hidden = true;
+
+    for (const rec of recordings) {
+      const card = document.createElement("article");
+      card.className = "recording-card";
+
+      const header = document.createElement("header");
+      const idEl = document.createElement("p");
+      idEl.className = "recording-id";
+      idEl.textContent = rec.callId;
+      const timeEl = document.createElement("p");
+      timeEl.className = "recording-time";
+      timeEl.textContent = formatWhen(rec.createdAt);
+      header.append(idEl, timeEl);
+      card.append(header);
+
+      for (const file of rec.files || []) {
+        const row = document.createElement("div");
+        row.className = "recording-file";
+        const label = document.createElement("label");
+        label.textContent = `${file.name} · ${formatBytes(file.size)}`;
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.preload = "none";
+        audio.src = file.url;
+        row.append(label, audio);
+        card.append(row);
+      }
+
+      els.recordingsList.append(card);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // WebRTC
+  // ---------------------------------------------------------------------------
+
+  async function flushPendingIce(pc) {
+    const queued = state.pendingIce.splice(0);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(candidate);
+      } catch (err) {
+        console.warn("queued ICE failed", err);
+      }
+    }
+  }
+
+  async function startWebRtc(callId) {
+    cleanupPeerConnection();
+    state.callId = callId;
+
+    let stream;
+    try {
+      stream = await acquireMicrophone();
+    } catch (err) {
+      console.error("getUserMedia failed", err);
+      hangupAndReset(micErrorMessage(err), "bad");
+      return;
+    }
+
+    if (!isActiveCall(callId)) {
+      stopLocalStream();
+      return;
+    }
+
+    if (state.muted) {
+      for (const track of stream.getAudioTracks()) track.enabled = false;
+    }
+
+    const pc = new RTCPeerConnection({ iceServers: state.iceServers });
+    state.pc = pc;
+    state.remoteDescriptionSet = false;
+
+    for (const track of stream.getTracks()) {
+      pc.addTrack(track, stream);
+    }
+
+    pc.ontrack = (ev) => {
+      const [remoteStream] = ev.streams;
+      els.remoteAudio.srcObject =
+        remoteStream || new MediaStream([ev.track]);
+      void els.remoteAudio.play().catch(() => {
+        /* autoplay may require gesture — already had one on accept */
+      });
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (!state.callId) return;
+      socket.emit("webrtc:ice-candidate", {
+        callId: state.callId,
+        candidate: ev.candidate
+          ? {
+              candidate: ev.candidate.candidate,
+              sdpMid: ev.candidate.sdpMid,
+              sdpMLineIndex: ev.candidate.sdpMLineIndex,
+              usernameFragment: ev.candidate.usernameFragment,
+            }
+          : null,
+      });
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc !== state.pc) return;
+      if (pc.connectionState === "failed") {
+        hangupAndReset("Connection failed", "bad");
+      }
+    };
+
+    try {
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      if (!isActiveCall(callId) || state.pc !== pc) return;
+      await pc.setLocalDescription(offer);
+      socket.emit("webrtc:offer", {
+        callId,
+        sdp: offer.sdp,
+      });
+      setCallStatus("Connecting audio…", "warn");
+    } catch (err) {
+      console.error("createOffer failed", err);
+      if (isActiveCall(callId)) {
+        hangupAndReset("WebRTC setup failed", "bad");
+      }
+    }
+  }
+
+  socket.on("webrtc:answer", async ({ callId, sdp }) => {
+    if (!state.pc || !isActiveCall(callId)) return;
+    try {
+      await state.pc.setRemoteDescription({ type: "answer", sdp });
+      state.remoteDescriptionSet = true;
+      await flushPendingIce(state.pc);
+      if (isActiveCall(callId)) setCallStatus("Connected", "ok");
+    } catch (err) {
+      console.error("setRemoteDescription failed", err);
+      if (isActiveCall(callId)) {
+        hangupAndReset("WebRTC negotiation failed", "bad");
+      }
+    }
+  });
+
+  socket.on("webrtc:ice-candidate", async ({ callId, candidate }) => {
+    if (!state.pc || !isActiveCall(callId)) return;
+    if (!state.remoteDescriptionSet) {
+      if (candidate && state.pendingIce.length < 64) {
+        state.pendingIce.push(candidate);
+      }
+      return;
+    }
+    try {
+      if (candidate) {
+        await state.pc.addIceCandidate(candidate);
+      } else {
+        await state.pc.addIceCandidate();
+      }
+    } catch (err) {
+      console.warn("addIceCandidate failed", err);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Socket connection
+  // ---------------------------------------------------------------------------
+
+  socket.on("connect", () => {
+    // Re-register after reconnect (presence only — active calls are already gone)
+    if (state.userId) {
+      socket.emit("user:register", { userId: state.userId });
+    }
+  });
+
+  socket.on("disconnect", () => {
+    stopRingtone();
+    if (state.callId || state.pc) {
+      endLocalCall("Disconnected", "bad");
+    } else if (state.userId) {
+      setCallStatus("Disconnected", "bad");
+    }
+  });
+
+  socket.on("connect_error", () => {
+    if (state.userId) {
+      setCallStatus("Connection error", "bad");
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (state.callId) {
+      socket.emit("call:end", { callId: state.callId });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Presence
+  // ---------------------------------------------------------------------------
+
+  els.loginForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    showLoginError("");
+    const userId = els.userIdInput.value.trim();
+    if (!userId) return;
+    ensureAudioCtx();
+    socket.emit("user:register", { userId });
+  });
+
+  socket.on("user:registered", ({ userId, iceServers }) => {
+    state.userId = userId;
+    state.iceServers = iceServers || [];
+    els.selfId.textContent = userId;
+    setAvatar(els.selfAvatar, userId);
+    els.loginPanel.hidden = true;
+    els.mainPanel.hidden = false;
+    switchTab("contacts");
+    setCallStatus("Ready to call");
+    void loadRecordings();
+  });
+
+  els.refreshRecordingsBtn?.addEventListener("click", () => {
+    void loadRecordings();
+  });
+
+  socket.on("users:online", ({ users }) => {
+    renderOnlineUsers(users);
+  });
+
+  socket.on("user:error", ({ message }) => {
+    if (!state.userId) {
+      showLoginError(message);
+    } else {
+      setCallStatus(message, "bad");
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Outgoing call
+  // ---------------------------------------------------------------------------
+
+  els.callForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.userId || state.callId) return;
+    const to = els.targetInput.value.trim();
+    if (!to) return;
+    ensureAudioCtx();
+    els.callBtn.disabled = true;
+    setCallStatus("Checking microphone…");
+    try {
+      // Safari/macOS: must unlock mic during the click, not after call:accepted
+      await acquireMicrophone();
+    } catch (err) {
+      console.error("getUserMedia failed", err);
+      els.callBtn.disabled = false;
+      setCallStatus(micErrorMessage(err), "bad");
+      return;
+    }
+    setCallStatus(`Calling ${to}…`);
+    socket.emit("call:initiate", { to });
+  });
+
+  socket.on("call:ringing", ({ callId, to }) => {
+    state.callId = callId;
+    state.peerId = to;
+    state.role = "caller";
+    showOutgoing(to);
+    setCallStatus("Ringing…", "warn");
+  });
+
+  socket.on("call:busy", ({ to }) => {
+    stopLocalStream();
+    els.callBtn.disabled = false;
+    setCallStatus(`${to} is busy`, "warn");
+  });
+
+  socket.on("call:unavailable", ({ to }) => {
+    stopLocalStream();
+    els.callBtn.disabled = false;
+    setCallStatus(`${to} is offline`, "bad");
+  });
+
+  els.cancelBtn.addEventListener("click", () => {
+    if (!state.callId) return;
+    socket.emit("call:reject", { callId: state.callId });
+    endLocalCall("Call cancelled");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Incoming call
+  // ---------------------------------------------------------------------------
+
+  socket.on("call:incoming", ({ callId, from }) => {
+    state.callId = callId;
+    state.peerId = from;
+    state.role = "callee";
+    showIncoming(from);
+  });
+
+  els.pickupBtn.addEventListener("click", async () => {
+    if (!state.callId) return;
+    ensureAudioCtx();
+    const callId = state.callId;
+    els.pickupBtn.disabled = true;
+    setCallStatus("Checking microphone…", "warn");
+    try {
+      // Safari/macOS: unlock mic on the Pick Up tap
+      await acquireMicrophone();
+    } catch (err) {
+      console.error("getUserMedia failed", err);
+      els.pickupBtn.disabled = false;
+      socket.emit("call:reject", { callId });
+      endLocalCall(micErrorMessage(err), "bad");
+      return;
+    }
+    if (!isActiveCall(callId)) {
+      stopLocalStream();
+      els.pickupBtn.disabled = false;
+      return;
+    }
+    socket.emit("call:accept", { callId });
+  });
+
+  els.cutBtn.addEventListener("click", () => {
+    if (!state.callId) return;
+    socket.emit("call:reject", { callId: state.callId });
+    endLocalCall("Call declined");
+  });
+
+  // ---------------------------------------------------------------------------
+  // Connected / ended
+  // ---------------------------------------------------------------------------
+
+  socket.on("call:accepted", ({ callId }) => {
+    if (state.callId && state.callId !== callId) return;
+    state.callId = callId;
+    showInCall(state.peerId || "peer");
+    setCallStatus("Connecting audio…", "warn");
+    void startWebRtc(callId);
+  });
+
+  socket.on("call:rejected", ({ callId, by }) => {
+    if (callId && state.callId && state.callId !== callId) return;
+    if (!state.callId && !state.pc) return;
+    endLocalCall(`Call rejected by ${by}`, "warn");
+  });
+
+  socket.on("call:timeout", ({ callId }) => {
+    if (callId && state.callId && state.callId !== callId) return;
+    if (!state.callId && !state.pc) return;
+    endLocalCall("No answer (timed out)", "warn");
+  });
+
+  socket.on("call:ended", ({ callId, reason }) => {
+    if (callId && state.callId && state.callId !== callId) return;
+    if (!state.callId && !state.pc) return;
+    const messages = {
+      hangup: "Call ended",
+      disconnect: "Peer disconnected",
+      failed: "Call failed",
+    };
+    endLocalCall(
+      messages[reason] || "Call ended",
+      reason === "failed" ? "bad" : "",
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // In-call controls
+  // ---------------------------------------------------------------------------
+
+  els.muteBtn.addEventListener("click", () => {
+    setMuted(!state.muted);
+  });
+
+  els.endBtn.addEventListener("click", () => {
+    if (!state.callId) return;
+    hangupAndReset("Call ended");
+  });
+
+  const params = new URLSearchParams(location.search);
+  const preset = params.get("user");
+  if (preset) {
+    els.userIdInput.value = preset;
+  }
+
+  if (!window.isSecureContext) {
+    showLoginError(
+      "Open via http://localhost or HTTPS — browsers block the mic on plain HTTP IPs.",
+    );
+  }
+})();
