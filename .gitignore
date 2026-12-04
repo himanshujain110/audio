@@ -11,8 +11,9 @@ build/
 .env.*
 !.env.example
 
-# Local recordings
-server/recordings/
+# Local recordings (keep folder, ignore audio files)
+server/recordings/*
+!server/recordings/.gitkeep
 recordings/
 *.webm
 
