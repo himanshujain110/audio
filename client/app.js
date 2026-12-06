@@ -5,11 +5,19 @@
     clockLabel: document.getElementById("clockLabel"),
     loginPanel: document.getElementById("loginPanel"),
     loginForm: document.getElementById("loginForm"),
-    userIdInput: document.getElementById("userIdInput"),
+    authHint: document.getElementById("authHint"),
+    nameField: document.getElementById("nameField"),
+    nameInput: document.getElementById("nameInput"),
+    emailInput: document.getElementById("emailInput"),
+    passwordInput: document.getElementById("passwordInput"),
+    authSubmit: document.getElementById("authSubmit"),
+    authSwitch: document.getElementById("authSwitch"),
     loginError: document.getElementById("loginError"),
     mainPanel: document.getElementById("mainPanel"),
     selfId: document.getElementById("selfId"),
+    selfEmail: document.getElementById("selfEmail"),
     selfAvatar: document.getElementById("selfAvatar"),
+    logoutBtn: document.getElementById("logoutBtn"),
     dialer: document.getElementById("dialer"),
     callForm: document.getElementById("callForm"),
     targetInput: document.getElementById("targetInput"),
@@ -81,8 +89,14 @@
 
   const socket = io({ transports: ["websocket", "polling"] });
 
+  const AUTH_TOKEN_KEY = "audioAuthToken";
+
   const state = {
+    token: localStorage.getItem(AUTH_TOKEN_KEY),
+    authMode: "login",
     userId: null,
+    name: null,
+    email: null,
     iceServers: [],
     callId: null,
     peerId: null,
@@ -139,22 +153,29 @@
     ringtoneNodes = [];
   }
 
+  // Peak gain per oscillator. Two tones are summed, so keep it <= 0.45 to avoid clipping.
+  const RINGTONE_VOLUME = 0.4;
+
   function playRingBurst(ctx) {
-    const now = ctx.currentTime;
     const freqs = [880, 988];
-    for (const freq of freqs) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.4);
-      ringtoneNodes.push(osc, gain);
+    // Two rings per burst ("ring-ring"), each held long enough to be clearly audible.
+    for (const offset of [0, 0.5]) {
+      const start = ctx.currentTime + offset;
+      for (const freq of freqs) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(RINGTONE_VOLUME, start + 0.02);
+        gain.gain.setValueAtTime(RINGTONE_VOLUME, start + 0.3);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.45);
+        ringtoneNodes.push(osc, gain);
+      }
     }
   }
 
@@ -393,17 +414,23 @@
       wrap.className = "avatar-wrap";
       const av = document.createElement("span");
       av.className = "avatar";
-      av.textContent = initials(userId);
+      av.textContent = initials(entry.name || userId);
       const dot = document.createElement("span");
       dot.className = `online-dot${busy ? " busy" : ""}`;
       dot.title = busy ? "In a call" : "Available";
       wrap.append(av, dot);
 
+      const meta = document.createElement("div");
+      meta.className = "online-meta";
       const name = document.createElement("div");
       name.className = "online-name";
-      name.textContent = userId;
+      name.textContent = entry.name || userId;
+      const email = document.createElement("div");
+      email.className = "online-email";
+      email.textContent = entry.email || "";
+      meta.append(name, email);
 
-      left.append(wrap, name);
+      left.append(wrap, meta);
       li.append(left);
 
       if (!busy && !state.callId) {
@@ -412,7 +439,7 @@
         callBtn.className = "btn primary compact";
         callBtn.textContent = "Call";
         callBtn.addEventListener("click", () => {
-          els.targetInput.value = userId;
+          els.targetInput.value = entry.email || entry.name || userId;
           switchTab("dial");
           if (!state.callId) {
             els.callForm.requestSubmit();
@@ -664,9 +691,8 @@
   // ---------------------------------------------------------------------------
 
   socket.on("connect", () => {
-    // Re-register after reconnect (presence only — active calls are already gone)
-    if (state.userId) {
-      socket.emit("user:register", { userId: state.userId });
+    if (state.token) {
+      socket.emit("user:register", { token: state.token });
     }
   });
 
@@ -682,6 +708,10 @@
   socket.on("connect_error", () => {
     if (state.userId) {
       setCallStatus("Connection error", "bad");
+    } else if (state.token) {
+      els.authSubmit.disabled = false;
+      setAuthMode(state.authMode);
+      showLoginError("Connection error");
     }
   });
 
@@ -695,25 +725,115 @@
   // Presence
   // ---------------------------------------------------------------------------
 
-  els.loginForm.addEventListener("submit", (e) => {
-    e.preventDefault();
+  function setAuthMode(mode) {
+    state.authMode = mode === "register" ? "register" : "login";
+    const isRegister = state.authMode === "register";
+    els.nameField.hidden = !isRegister;
+    els.nameInput.required = isRegister;
+    els.authHint.textContent = isRegister
+      ? "Create an account with your name, email, and password."
+      : "Sign in with your email and password.";
+    els.authSubmit.textContent = isRegister ? "Create account" : "Sign in";
+    els.authSwitch.textContent = isRegister
+      ? "Already have an account? Sign in"
+      : "Create an account";
+    els.passwordInput.autocomplete = isRegister
+      ? "new-password"
+      : "current-password";
     showLoginError("");
-    const userId = els.userIdInput.value.trim();
-    if (!userId) return;
-    ensureAudioCtx();
-    socket.emit("user:register", { userId });
-  });
+  }
 
-  socket.on("user:registered", ({ userId, iceServers }) => {
+  function showSignedIn({ userId, name, email, iceServers }) {
     state.userId = userId;
+    state.name = name;
+    state.email = email;
     state.iceServers = iceServers || [];
-    els.selfId.textContent = userId;
-    setAvatar(els.selfAvatar, userId);
+    els.selfId.textContent = name || userId;
+    els.selfEmail.textContent = email || "";
+    setAvatar(els.selfAvatar, name || userId);
     els.loginPanel.hidden = true;
     els.mainPanel.hidden = false;
+    els.authSubmit.disabled = false;
+    els.passwordInput.value = "";
     switchTab("contacts");
     setCallStatus("Ready to call");
     void loadRecordings();
+  }
+
+  function logout() {
+    const token = state.token;
+    state.token = null;
+    state.userId = null;
+    state.name = null;
+    state.email = null;
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    if (token) socket.emit("user:logout");
+    endLocalCall("");
+    els.mainPanel.hidden = true;
+    els.loginPanel.hidden = false;
+    els.passwordInput.value = "";
+    setAuthMode("login");
+  }
+
+  els.authSwitch.addEventListener("click", () => {
+    setAuthMode(state.authMode === "login" ? "register" : "login");
+  });
+
+  els.logoutBtn.addEventListener("click", () => {
+    logout();
+  });
+
+  els.loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showLoginError("");
+    const isRegister = state.authMode === "register";
+    const name = els.nameInput.value.trim();
+    const email = els.emailInput.value.trim();
+    const password = els.passwordInput.value;
+    if (!email || !password) return;
+    if (isRegister && !name) {
+      showLoginError("Name is required");
+      return;
+    }
+
+    ensureAudioCtx();
+    els.authSubmit.disabled = true;
+    els.authSwitch.disabled = true;
+    els.authSubmit.textContent = isRegister ? "Creating account…" : "Signing in…";
+
+    try {
+      const res = await fetch(isRegister ? "/api/auth/register" : "/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          isRegister ? { name, email, password } : { email, password },
+        ),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        els.authSubmit.disabled = false;
+        els.authSwitch.disabled = false;
+        els.authSubmit.textContent = isRegister ? "Create account" : "Sign in";
+        showLoginError(data.error || "Could not sign in");
+        return;
+      }
+
+      state.token = data.token;
+      localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+      els.authSwitch.disabled = false;
+      if (socket.connected) {
+        socket.emit("user:register", { token: data.token });
+      }
+    } catch {
+      els.authSubmit.disabled = false;
+      els.authSwitch.disabled = false;
+      els.authSubmit.textContent = isRegister ? "Create account" : "Sign in";
+      showLoginError("Could not reach the server");
+    }
+  });
+
+  socket.on("user:registered", ({ userId, name, email, iceServers }) => {
+    showSignedIn({ userId, name, email, iceServers });
   });
 
   els.refreshRecordingsBtn?.addEventListener("click", () => {
@@ -726,8 +846,17 @@
 
   socket.on("user:error", ({ message }) => {
     if (!state.userId) {
+      if (/session expired|sign in required/i.test(message)) {
+        state.token = null;
+        localStorage.removeItem(AUTH_TOKEN_KEY);
+      }
+      els.authSubmit.disabled = false;
+      els.authSwitch.disabled = false;
+      els.authSubmit.textContent =
+        state.authMode === "register" ? "Create account" : "Sign in";
       showLoginError(message);
     } else {
+      if (!state.callId) els.callBtn.disabled = false;
       setCallStatus(message, "bad");
     }
   });
@@ -875,10 +1004,9 @@
     hangupAndReset("Call ended");
   });
 
-  const params = new URLSearchParams(location.search);
-  const preset = params.get("user");
-  if (preset) {
-    els.userIdInput.value = preset;
+  if (state.token) {
+    els.authSubmit.disabled = true;
+    els.authSubmit.textContent = "Signing in…";
   }
 
   if (!window.isSecureContext) {
