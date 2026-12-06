@@ -242,7 +242,15 @@
 
     <audio id="remoteAudio" autoplay playsinline></audio>
 
-    <script src="/socket.io/socket.io.js"></script>
+    <script src="/config.js"></script>
+    <script>
+      // Load the Socket.IO client from the backend so its version always matches.
+      document.write(
+        '<script src="' +
+          (window.APP_CONFIG.SERVER_URL || "").replace(/\/+$/, "") +
+          '/socket.io/socket.io.js"><\/script>',
+      );
+    </script>
     <script src="/app.js"></script>
   </body>
 </html>

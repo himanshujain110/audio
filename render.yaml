@@ -1,0 +1,34 @@
+# Render Blueprint: the Node backend (REST API + Socket.IO + WebRTC audio relay).
+# The static client in client/ is deployed separately on Vercel.
+services:
+  - type: web
+    name: audio-server
+    runtime: node
+    plan: free
+    branch: test
+    rootDir: server
+    # tsc is a devDependency, so include dev deps for the build.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: RECORDING_ENABLED
+        value: "false"
+      - key: MONGODB_URI
+        sync: false # secret: enter in the Render dashboard
+      - key: MONGODB_DB
+        value: audio
+      # Your Vercel URL, e.g. https://audio-client.vercel.app (comma-separate several)
+      - key: CORS_ORIGIN
+        sync: false
+      - key: STUN_URL
+        value: stun:stun.l.google.com:19302
+      # Required on Render: it has no inbound UDP, so audio must go through TURN.
+      - key: TURN_URL
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_PASSWORD
+        sync: false

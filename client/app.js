@@ -87,7 +87,13 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.tabBtn));
   });
 
-  const socket = io({ transports: ["websocket", "polling"] });
+  // Backend origin ("" = same origin). Set in config.js.
+  const SERVER_URL = String(window.APP_CONFIG?.SERVER_URL || "").replace(/\/+$/, "");
+  const apiUrl = (p) => SERVER_URL + p;
+
+  const socket = SERVER_URL
+    ? io(SERVER_URL, { transports: ["websocket", "polling"] })
+    : io({ transports: ["websocket", "polling"] });
 
   const AUTH_TOKEN_KEY = "audioAuthToken";
 
@@ -505,7 +511,7 @@
   async function loadRecordings() {
     if (!els.recordingsList) return;
     try {
-      const res = await fetch("/api/recordings");
+      const res = await fetch(apiUrl("/api/recordings"));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       renderRecordings(data.recordings || []);
@@ -550,7 +556,8 @@
         const audio = document.createElement("audio");
         audio.controls = true;
         audio.preload = "none";
-        audio.src = file.url;
+        // Local-storage URLs are server-relative; S3 URLs are already absolute.
+        audio.src = file.url.startsWith("/") ? apiUrl(file.url) : file.url;
         row.append(label, audio);
         card.append(row);
       }
@@ -802,7 +809,7 @@
     els.authSubmit.textContent = isRegister ? "Creating account…" : "Signing in…";
 
     try {
-      const res = await fetch(isRegister ? "/api/auth/register" : "/api/auth/login", {
+      const res = await fetch(apiUrl(isRegister ? "/api/auth/register" : "/api/auth/login"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(

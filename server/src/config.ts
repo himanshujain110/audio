@@ -14,6 +14,8 @@ export type StorageMode = "local" | "s3";
 export interface AppConfig {
   port: number;
   storageMode: StorageMode;
+  /** Browser origins allowed to call the API / Socket.IO ("*" = any). */
+  corsOrigins: string[] | "*";
   /** When false, calls are relayed live only: nothing is written to disk or S3. */
   recordingEnabled: boolean;
   recordingsDir: string;
@@ -134,8 +136,19 @@ function loadConfig(): AppConfig {
     }
   }
 
+  // Comma-separated list, e.g. "https://my-app.vercel.app". Unset/"*" = allow any.
+  const corsRaw = optionalEnv("CORS_ORIGIN") ?? "*";
+  const corsOrigins: string[] | "*" =
+    corsRaw === "*"
+      ? "*"
+      : corsRaw
+          .split(",")
+          .map((o) => o.trim().replace(/\/+$/, ""))
+          .filter(Boolean);
+
   return {
     port,
+    corsOrigins,
     storageMode,
     recordingEnabled,
     recordingsDir,

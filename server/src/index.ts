@@ -33,7 +33,31 @@ const io = new Server<
   Record<string, never>,
   SocketData
 >(httpServer, {
-  cors: { origin: "*" },
+  cors: { origin: config.corsOrigins },
+});
+
+// CORS for the REST API, so a client hosted elsewhere (e.g. Vercel) can call it.
+// Auth uses a bearer token in the body/socket, not cookies, so no credentials.
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    const allowed =
+      config.corsOrigins === "*" || config.corsOrigins.includes(origin);
+    if (allowed) {
+      res.setHeader(
+        "Access-Control-Allow-Origin",
+        config.corsOrigins === "*" ? "*" : origin,
+      );
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    }
+  }
+  if (req.method === "OPTIONS") {
+    res.sendStatus(204);
+    return;
+  }
+  next();
 });
 
 // Only build the storage backend (local disk / S3 client) when recording is on.
