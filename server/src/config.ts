@@ -31,6 +31,9 @@ export interface AppConfig {
   ringTimeoutMs: number;
   /** ICE servers for both server PCs and browser clients */
   iceServers: IceServerConfig[];
+  mongoUri: string;
+  /** Database name on the cluster. Defaults to "audio". */
+  mongoDbName: string;
 }
 
 function requireEnv(name: string, fallback?: string): string {
@@ -95,6 +98,9 @@ function loadConfig(): AppConfig {
     ? recordingsDirRaw
     : path.resolve(SERVER_ROOT, recordingsDirRaw);
 
+  const mongoUri = requireEnv("MONGODB_URI");
+  const mongoDbName = optionalEnv("MONGODB_DB") ?? "audio";
+
   const stunUrl = requireEnv("STUN_URL", "stun:stun.l.google.com:19302");
   const turnUrl = optionalEnv("TURN_URL");
   const turnUsername = optionalEnv("TURN_USERNAME");
@@ -138,6 +144,8 @@ function loadConfig(): AppConfig {
     aws,
     ringTimeoutMs: 30_000,
     iceServers: buildIceServers(stunUrl, turnUrl, turnUsername, turnPassword),
+    mongoUri,
+    mongoDbName,
   };
 }
 

@@ -78,7 +78,7 @@ export interface RecordingInfo {
 // ---------------------------------------------------------------------------
 
 export interface UserRegisterPayload {
-  userId: string;
+  token: string;
 }
 
 export interface CallInitiatePayload {
@@ -113,6 +113,8 @@ export interface WebrtcIceCandidatePayload {
 
 export interface UserRegisteredPayload {
   userId: string;
+  name: string;
+  email: string;
   iceServers: IceServerConfig[];
 }
 
@@ -122,6 +124,8 @@ export interface UserErrorPayload {
 
 export interface OnlineUserInfo {
   userId: string;
+  name: string;
+  email: string;
   /** True when the user is ringing or in a connected call */
   busy: boolean;
 }
@@ -183,6 +187,7 @@ export interface WebrtcIceCandidateServerPayload {
 /** Events the client emits to the server */
 export interface ClientToServerEvents {
   "user:register": (payload: UserRegisterPayload) => void;
+  "user:logout": () => void;
   "call:initiate": (payload: CallInitiatePayload) => void;
   "call:accept": (payload: CallAcceptPayload) => void;
   "call:reject": (payload: CallRejectPayload) => void;
@@ -208,7 +213,10 @@ export interface ServerToClientEvents {
   "webrtc:ice-candidate": (payload: WebrtcIceCandidateServerPayload) => void;
 }
 
-/** Per-socket data attached after registration */
+/** Per-socket data attached after a signed-in user comes online */
 export interface SocketData {
   userId?: string;
+  name?: string;
+  email?: string;
+  token?: string;
 }

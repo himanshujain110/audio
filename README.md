@@ -88,11 +88,17 @@ See `server/.env.example`:
 |---|---|---|
 | `PORT` | `3000` | HTTP + Socket.io |
 | `STORAGE_MODE` | `local` | `local` or `s3` |
-| `RECORDINGS_DIR` | `./recordings` | Relative to `server/` |
+| `RECORDINGS_DIR` | `./recordings` | Relative to `server/`. On Vercel defaults to `/tmp/recordings` (writable); do not use paths under `/var/task` |
 | `FFMPEG_PATH` | _(ffmpeg-static)_ | Override binary path |
 | `STUN_URL` | Google public STUN | |
 | `TURN_URL` / `TURN_USERNAME` / `TURN_PASSWORD` | empty | Optional Coturn |
 | `AWS_REGION` / `AWS_S3_BUCKET` / credentials | empty | Required when `STORAGE_MODE=s3` |
+
+### Vercel
+
+- `/var/task` is read-only; recordings go to `/tmp/recordings` automatically when `VERCEL` is set.
+- `/tmp` is ephemeral per instance — set `STORAGE_MODE=s3` and AWS env vars in the Vercel project for durable recordings.
+- Long-lived Socket.io / WebRTC SFU calls can still be limited by function max duration on Vercel.
 
 ## HTTP API
 

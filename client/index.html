@@ -27,21 +27,45 @@
           <div class="login-hero">
             <div class="logo-mark" aria-hidden="true"></div>
             <h1>Audio Call</h1>
-            <p class="hint">Sign in with a short userId to start talking.</p>
+            <p id="authHint" class="hint">Sign in with your email and password.</p>
           </div>
           <form id="loginForm" class="login-form">
-            <label class="field">
-              <span>User ID</span>
+            <label id="nameField" class="field" hidden>
+              <span>Name</span>
               <input
-                id="userIdInput"
+                id="nameInput"
                 type="text"
-                maxlength="32"
+                maxlength="60"
+                autocomplete="name"
+                placeholder="Your name"
+              />
+            </label>
+            <label class="field">
+              <span>Email</span>
+              <input
+                id="emailInput"
+                type="email"
+                maxlength="254"
                 autocomplete="username"
-                placeholder="e.g. alice"
+                placeholder="you@email.com"
                 required
               />
             </label>
-            <button type="submit" class="btn primary block">Continue</button>
+            <label class="field">
+              <span>Password</span>
+              <input
+                id="passwordInput"
+                type="password"
+                maxlength="128"
+                autocomplete="current-password"
+                placeholder="At least 6 characters"
+                required
+              />
+            </label>
+            <button id="authSubmit" type="submit" class="btn primary block">Sign in</button>
+            <button id="authSwitch" type="button" class="auth-switch">
+              Create an account
+            </button>
             <p id="loginError" class="error" hidden></p>
           </form>
         </section>
@@ -51,10 +75,14 @@
           <div class="app-top">
             <div class="profile-chip">
               <span id="selfAvatar" class="avatar self-avatar">?</span>
-              <div>
+              <div class="profile-text">
                 <p class="chip-label">Signed in</p>
                 <p class="chip-name" id="selfId">—</p>
+                <p class="chip-email" id="selfEmail"></p>
               </div>
+              <button id="logoutBtn" type="button" class="btn ghost compact logout-btn">
+                Log out
+              </button>
             </div>
           </div>
 
@@ -77,12 +105,12 @@
                 </div>
                 <form id="callForm" class="dial-form">
                   <label class="field">
-                    <span>Call user</span>
+                    <span>Name or email</span>
                     <input
                       id="targetInput"
                       type="text"
-                      maxlength="32"
-                      placeholder="userId"
+                      maxlength="254"
+                      placeholder="Name or email"
                       required
                     />
                   </label>
