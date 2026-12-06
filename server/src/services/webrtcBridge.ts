@@ -55,7 +55,7 @@ function candidateToInit(candidate: RTCIceCandidate): IceCandidateInit {
  */
 export class CallBridge {
   readonly callId: string;
-  readonly callDir: string;
+  readonly callDir: string | null;
 
   private readonly callerPc: RTCPeerConnection;
   private readonly calleePc: RTCPeerConnection;
@@ -98,12 +98,15 @@ export class CallBridge {
     callId: string,
     iceServers: IceServerConfig[],
     private readonly onIceCandidate: IceCandidateHandler,
-    recordingsRoot: string,
+    /** Directory to record into, or null to only relay audio (no disk writes). */
+    recordingsRoot: string | null,
     private readonly onFatal?: BridgeFatalHandler,
   ) {
     this.callId = callId;
-    this.callDir = path.join(recordingsRoot, callId);
-    fs.mkdirSync(this.callDir, { recursive: true });
+    this.callDir = recordingsRoot ? path.join(recordingsRoot, callId) : null;
+    if (this.callDir) {
+      fs.mkdirSync(this.callDir, { recursive: true });
+    }
 
     const ice = toWeriftIceServers(iceServers);
 
@@ -235,7 +238,7 @@ export class CallBridge {
   }
 
   private startRecorder(role: CallRole, track: MediaStreamTrack): void {
-    if (this.closed || this.recorders.has(role)) return;
+    if (!this.callDir || this.closed || this.recorders.has(role)) return;
 
     const filePath = path.join(this.callDir, `${role}.webm`);
     try {
@@ -421,16 +424,18 @@ export class CallBridge {
     this.callerTrack = null;
     this.calleeTrack = null;
 
-    await mergeCallRecordings(this.callDir);
+    if (this.callDir) {
+      await mergeCallRecordings(this.callDir);
 
-    // Drop empty call folders (e.g. connected but no media ever arrived)
-    try {
-      const left = fs.readdirSync(this.callDir);
-      if (left.length === 0) {
-        fs.rmdirSync(this.callDir);
+      // Drop empty call folders (e.g. connected but no media ever arrived)
+      try {
+        const left = fs.readdirSync(this.callDir);
+        if (left.length === 0) {
+          fs.rmdirSync(this.callDir);
+        }
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
     }
 
     console.log(`[webrtc] ${this.callId} bridge closed`);

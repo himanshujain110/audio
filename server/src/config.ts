@@ -14,6 +14,8 @@ export type StorageMode = "local" | "s3";
 export interface AppConfig {
   port: number;
   storageMode: StorageMode;
+  /** When false, calls are relayed live only: nothing is written to disk or S3. */
+  recordingEnabled: boolean;
   recordingsDir: string;
   ffmpegPath: string | undefined;
   stunUrl: string;
@@ -108,7 +110,12 @@ function loadConfig(): AppConfig {
     secretAccessKey: optionalEnv("AWS_SECRET_ACCESS_KEY"),
   };
 
-  if (storageMode === "s3") {
+  // Recording is off unless explicitly enabled; calls are then live-relay only.
+  const recordingEnabled =
+    process.env.RECORDING_ENABLED?.trim().toLowerCase() === "true";
+
+  // S3 credentials are only needed when recordings are actually uploaded.
+  if (recordingEnabled && storageMode === "s3") {
     const missing = (
       [
         ["AWS_REGION", aws.region],
@@ -130,6 +137,7 @@ function loadConfig(): AppConfig {
   return {
     port,
     storageMode,
+    recordingEnabled,
     recordingsDir,
     ffmpegPath: optionalEnv("FFMPEG_PATH"),
     stunUrl,

@@ -55,7 +55,8 @@ export class CallManager {
 
   constructor(
     private readonly io: AppServer,
-    private readonly storage: StorageService,
+    /** null when recording is disabled (live relay only). */
+    private readonly storage: StorageService | null,
   ) {}
 
   getOnlineUserCount(): number {
@@ -326,7 +327,7 @@ export class CallManager {
           candidate,
         });
       },
-      config.recordingsDir,
+      config.recordingEnabled ? config.recordingsDir : null,
       (role, detail) => {
         this.failConnectedCall(session.callId, `${role}: ${detail}`);
       },
@@ -590,10 +591,12 @@ export class CallManager {
       }
 
       // Only finalize storage for calls that reached connected (had media)
+      // (skipped entirely when recording is disabled — storage is null then)
       if (
-        reason === "hangup" ||
-        reason === "disconnect" ||
-        reason === "failed"
+        this.storage &&
+        (reason === "hangup" ||
+          reason === "disconnect" ||
+          reason === "failed")
       ) {
         try {
           await this.storage.saveCallRecordings(callId);
