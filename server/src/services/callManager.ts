@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Server, Socket } from "socket.io";
 import { config } from "../config.js";
+import {
+  deleteSession,
+  findUsersByIdentity,
+  getUserByToken,
+} from "./authService.js";
 import type {
   CallEndReason,
   CallRole,
@@ -27,8 +32,6 @@ export type AppSocket = Socket<
   SocketData
 >;
 
-const USER_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
-
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -45,6 +48,8 @@ export class CallManager {
   private readonly calls = new Map<string, CallSession>();
   /** userId -> callId (at most one active call per user) */
   private readonly userCall = new Map<string, string>();
+  /** userId -> display profile for contacts and call screens */
+  private readonly profiles = new Map<string, { name: string; email: string }>();
   /** callIds currently being cleaned up (idempotent) */
   private readonly cleaning = new Set<string>();
 
@@ -65,13 +70,25 @@ export class CallManager {
     return count;
   }
 
+  private displayName(userId: string): string {
+    return this.profiles.get(userId)?.name || userId;
+  }
+
   private getOnlineUsersPayload() {
     const users = [...this.users.keys()]
-      .sort((a, b) => a.localeCompare(b))
-      .map((userId) => ({
-        userId,
-        busy: this.userCall.has(userId),
-      }));
+      .map((userId) => {
+        const profile = this.profiles.get(userId);
+        return {
+          userId,
+          name: profile?.name || userId,
+          email: profile?.email || "",
+          busy: this.userCall.has(userId),
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId),
+      );
     return { users };
   }
 
@@ -81,6 +98,7 @@ export class CallManager {
 
   attach(socket: AppSocket): void {
     socket.on("user:register", (payload) => this.onRegister(socket, payload));
+    socket.on("user:logout", () => this.onLogout(socket));
     socket.on("call:initiate", (payload) => this.onInitiate(socket, payload));
     socket.on("call:accept", (payload) => this.onAccept(socket, payload));
     socket.on("call:reject", (payload) => this.onReject(socket, payload));
@@ -98,43 +116,72 @@ export class CallManager {
 
   private onRegister(
     socket: AppSocket,
-    payload: { userId?: unknown },
+    payload: { token?: unknown },
   ): void {
-    if (!isNonEmptyString(payload?.userId)) {
-      socket.emit("user:error", { message: "userId is required" });
+    void this.registerOnline(socket, payload);
+  }
+
+  private async registerOnline(
+    socket: AppSocket,
+    payload: { token?: unknown },
+  ): Promise<void> {
+    if (!isNonEmptyString(payload?.token)) {
+      socket.emit("user:error", { message: "Sign in required" });
       return;
     }
 
-    const userId = payload.userId.trim();
-    if (!USER_ID_RE.test(userId)) {
+    const token = payload.token.trim();
+    let user;
+    try {
+      user = await getUserByToken(token);
+    } catch (err) {
+      console.error("[auth] session lookup failed", err);
+      socket.emit("user:error", { message: "Could not sign in" });
+      return;
+    }
+    if (!user) {
+      socket.emit("user:error", { message: "Session expired. Sign in again." });
+      return;
+    }
+
+    const existingSocketId = this.users.get(user.id);
+    if (existingSocketId && existingSocketId !== socket.id) {
       socket.emit("user:error", {
-        message: "userId must be 1–32 chars (letters, numbers, _ or -)",
+        message: "This account is already signed in",
       });
       return;
     }
 
-    const existingSocketId = this.users.get(userId);
-    if (existingSocketId && existingSocketId !== socket.id) {
-      socket.emit("user:error", { message: "userId already online" });
-      return;
-    }
-
-    // Re-register same socket is fine (idempotent / reconnect)
     this.clearSocketRegistration(socket);
 
-    this.users.set(userId, socket.id);
-    this.socketToUser.set(socket.id, userId);
-    socket.data.userId = userId;
+    this.users.set(user.id, socket.id);
+    this.socketToUser.set(socket.id, user.id);
+    this.profiles.set(user.id, { name: user.name, email: user.email });
+    socket.data.userId = user.id;
+    socket.data.name = user.name;
+    socket.data.email = user.email;
+    socket.data.token = token;
 
     socket.emit("user:registered", {
-      userId,
+      userId: user.id,
+      name: user.name,
+      email: user.email,
       iceServers: config.iceServers,
     });
-    // Send current list to this socket, then broadcast to everyone
     socket.emit("users:online", this.getOnlineUsersPayload());
     this.broadcastOnlineUsers();
 
-    console.log(`[call] registered ${userId} (${socket.id})`);
+    console.log(`[call] online ${user.email} (${socket.id})`);
+  }
+
+  private onLogout(socket: AppSocket): void {
+    const token = socket.data.token;
+    this.leave(socket, "logout");
+    if (token) {
+      void deleteSession(token).catch((err: unknown) => {
+        console.error("[auth] logout failed", err);
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -145,41 +192,73 @@ export class CallManager {
     socket: AppSocket,
     payload: { to?: unknown },
   ): void {
+    void this.initiateCall(socket, payload);
+  }
+
+  private async initiateCall(
+    socket: AppSocket,
+    payload: { to?: unknown },
+  ): Promise<void> {
     const callerId = socket.data.userId;
     if (!callerId) {
-      socket.emit("user:error", { message: "Register before calling" });
+      socket.emit("user:error", { message: "Sign in before calling" });
       return;
     }
 
     if (!isNonEmptyString(payload?.to)) {
-      socket.emit("user:error", { message: "to (userId) is required" });
+      socket.emit("user:error", { message: "Enter a name or email" });
       return;
     }
 
-    const calleeId = payload.to.trim();
-    if (!USER_ID_RE.test(calleeId)) {
-      socket.emit("user:error", { message: "Invalid target userId" });
+    const raw = payload.to.trim();
+    if (raw.length > 254) {
+      socket.emit("user:error", { message: "That name or email is too long" });
       return;
     }
 
-    if (calleeId === callerId) {
+    let matches;
+    try {
+      matches = await findUsersByIdentity(raw);
+    } catch (err) {
+      console.error("[call] user lookup failed", err);
+      socket.emit("user:error", { message: "Could not look up that user" });
+      return;
+    }
+    if (socket.data.userId !== callerId) return;
+
+    if (matches.length === 0) {
+      socket.emit("user:error", {
+        message: "No account found for that name or email",
+      });
+      return;
+    }
+    if (matches.length > 1) {
+      socket.emit("user:error", {
+        message: "More than one person has that name. Use their email.",
+      });
+      return;
+    }
+
+    const target = matches[0];
+    if (!target || target.id === callerId) {
       socket.emit("user:error", { message: "Cannot call yourself" });
       return;
     }
 
+    const calleeId = target.id;
     if (this.userCall.has(callerId)) {
-      socket.emit("call:busy", { to: calleeId });
+      socket.emit("call:busy", { to: target.name });
       return;
     }
 
     const calleeSocketId = this.users.get(calleeId);
     if (!calleeSocketId) {
-      socket.emit("call:unavailable", { to: calleeId });
+      socket.emit("call:unavailable", { to: target.name });
       return;
     }
 
     if (this.userCall.has(calleeId)) {
-      socket.emit("call:busy", { to: calleeId });
+      socket.emit("call:busy", { to: target.name });
       return;
     }
 
@@ -202,10 +281,10 @@ export class CallManager {
     this.userCall.set(callerId, callId);
     this.userCall.set(calleeId, callId);
 
-    socket.emit("call:ringing", { callId, to: calleeId });
+    socket.emit("call:ringing", { callId, to: target.name });
     this.io.to(calleeSocketId).emit("call:incoming", {
       callId,
-      from: callerId,
+      from: this.displayName(callerId),
     });
     this.broadcastOnlineUsers();
 
@@ -284,7 +363,7 @@ export class CallManager {
     session.state = "rejected";
     this.io.to(otherSocketId).emit("call:rejected", {
       callId: session.callId,
-      by: userId,
+      by: this.displayName(userId),
     });
 
     console.log(`[call] ${session.callId} rejected by ${userId}`);
@@ -339,6 +418,10 @@ export class CallManager {
   }
 
   private onDisconnect(socket: AppSocket): void {
+    this.leave(socket, "disconnect");
+  }
+
+  private leave(socket: AppSocket, reason: "disconnect" | "logout"): void {
     const userId = this.socketToUser.get(socket.id) ?? socket.data.userId;
     if (!userId) return;
 
@@ -360,7 +443,7 @@ export class CallManager {
           session.state = "rejected";
           this.io.to(otherSocketId).emit("call:rejected", {
             callId: session.callId,
-            by: userId,
+            by: this.displayName(userId),
           });
           console.log(
             `[call] ${session.callId} closed (ringing) — ${userId} disconnected`,
@@ -381,7 +464,7 @@ export class CallManager {
     }
 
     this.clearSocketRegistration(socket);
-    console.log(`[call] unregistered ${userId} (${socket.id})`);
+    console.log(`[call] ${reason} ${userId} (${socket.id})`);
   }
 
   /** ICE / connection failure from CallBridge */
@@ -533,11 +616,15 @@ export class CallManager {
       const mapped = this.users.get(previousUserId);
       if (mapped === socket.id) {
         this.users.delete(previousUserId);
+        this.profiles.delete(previousUserId);
         removed = true;
       }
       this.socketToUser.delete(socket.id);
     }
     socket.data.userId = undefined;
+    socket.data.name = undefined;
+    socket.data.email = undefined;
+    socket.data.token = undefined;
     if (removed) {
       this.broadcastOnlineUsers();
     }

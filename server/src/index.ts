@@ -4,6 +4,9 @@ import path from "node:path";
 import express from "express";
 import { Server } from "socket.io";
 import { config, SERVER_ROOT } from "./config.js";
+import { connectDatabase } from "./db.js";
+import { authRouter } from "./routes/auth.js";
+import { ensureAuthCollections } from "./services/authService.js";
 import { CallManager } from "./services/callManager.js";
 import { createStorageService } from "./services/storageService.js";
 import type {
@@ -35,14 +38,19 @@ const io = new Server<
 const storage = createStorageService();
 const callManager = new CallManager(io, storage);
 
+app.use(express.json({ limit: "16kb" }));
+
 app.get("/health", (_req, res) => {
   res.json({
     status: "ok",
     onlineUsers: callManager.getOnlineUserCount(),
     activeCalls: callManager.getActiveCallCount(),
     storageMode: config.storageMode,
+    database: config.mongoDbName,
   });
 });
+
+app.use("/api/auth", authRouter);
 
 app.get("/api/recordings", async (_req, res) => {
   try {
@@ -76,11 +84,21 @@ io.on("connection", (socket) => {
   callManager.attach(socket);
 });
 
+try {
+  await connectDatabase();
+  await ensureAuthCollections();
+} catch (err) {
+  console.error("[mongo] connection failed");
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+}
+
 httpServer.listen(config.port, () => {
   console.log(`Audio call server listening on http://localhost:${config.port}`);
   console.log(`  client dir     : ${CLIENT_DIR}`);
   console.log(`  recordings dir : ${config.recordingsDir}`);
   console.log(`  storage mode   : ${config.storageMode}`);
+  console.log(`  database       : ${config.mongoDbName}`);
 });
 
 export { app, io, httpServer, callManager, storage };
