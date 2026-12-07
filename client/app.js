@@ -517,9 +517,19 @@
     }
   }
 
+  function combinedFile(rec) {
+    return (rec.files || []).find((file) =>
+      /^merged\./i.test(String(file.name || "")),
+    );
+  }
+
   function renderRecordings(recordings) {
     els.recordingsList.innerHTML = "";
-    if (!recordings.length) {
+    const visible = recordings
+      .map((rec) => ({ rec, file: combinedFile(rec) }))
+      .filter((item) => item.file);
+
+    if (!visible.length) {
       els.recordingsEmpty.hidden = false;
       els.recordingsEmpty.textContent =
         "No records yet. Finish a call to save audio.";
@@ -528,7 +538,7 @@
 
     els.recordingsEmpty.hidden = true;
 
-    for (const rec of recordings) {
+    for (const { rec, file } of visible) {
       const card = document.createElement("article");
       card.className = "recording-card";
 
@@ -542,18 +552,18 @@
       header.append(idEl, timeEl);
       card.append(header);
 
-      for (const file of rec.files || []) {
-        const row = document.createElement("div");
-        row.className = "recording-file";
-        const label = document.createElement("label");
-        label.textContent = `${file.name} · ${formatBytes(file.size)}`;
-        const audio = document.createElement("audio");
-        audio.controls = true;
-        audio.preload = "none";
-        audio.src = file.url;
-        row.append(label, audio);
-        card.append(row);
-      }
+      const row = document.createElement("div");
+      row.className = "recording-file";
+      const label = document.createElement("label");
+      label.textContent = `Combined · ${formatBytes(file.size)}`;
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.controlsList.add("nodownload");
+      audio.preload = "none";
+      audio.src = file.url;
+      audio.addEventListener("contextmenu", (event) => event.preventDefault());
+      row.append(label, audio);
+      card.append(row);
 
       els.recordingsList.append(card);
     }

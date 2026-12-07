@@ -22,6 +22,12 @@ function isAudioFile(name: string): boolean {
   return AUDIO_EXT.has(path.extname(name).toLowerCase());
 }
 
+/** Records UI only plays the mixed file, not the separate tracks. */
+function isCombinedAudio(name: string): boolean {
+  const base = path.basename(name).toLowerCase();
+  return base.startsWith("merged.") && isAudioFile(base);
+}
+
 function ensureDirSync(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
 }
@@ -53,7 +59,7 @@ async function readLocalCall(
   let createdAt = Date.now();
 
   for (const entry of entries) {
-    if (!entry.isFile() || !isAudioFile(entry.name)) continue;
+    if (!entry.isFile() || !isCombinedAudio(entry.name)) continue;
     const full = path.join(dir, entry.name);
     const st = await fsp.stat(full);
     if (st.size <= 0) continue;
@@ -191,7 +197,7 @@ export class S3StorageService implements StorageService {
 
         const callId = rest.slice(0, slash);
         const name = rest.slice(slash + 1);
-        if (!name || !isAudioFile(name)) continue;
+        if (!name || !isCombinedAudio(name)) continue;
 
         const url = await getSignedUrl(
           this.client,
