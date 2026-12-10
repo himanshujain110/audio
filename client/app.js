@@ -41,6 +41,9 @@
     recordingsList: document.getElementById("recordingsList"),
     recordingsEmpty: document.getElementById("recordingsEmpty"),
     refreshRecordingsBtn: document.getElementById("refreshRecordingsBtn"),
+    recordingsCount: document.getElementById("recordingsCount"),
+    recordingsEmptyText: document.getElementById("recordingsEmptyText"),
+    recordsFilters: document.getElementById("recordsFilters"),
     onlineCount: document.getElementById("onlineCount"),
     onlineEmpty: document.getElementById("onlineEmpty"),
     onlineList: document.getElementById("onlineList"),
@@ -113,6 +116,10 @@
     /** Prevents duplicate hangup emits / UI resets */
     ending: false,
     recordingsRefreshTimer: null,
+    /** Last call-history snapshot and the active Records filter */
+    historyCalls: null,
+    historyFilter: "all",
+    historyLoading: false,
     /** Last presence snapshot for re-paint */
     lastOnlineUsers: [],
   };
@@ -491,14 +498,6 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  function formatWhen(ms) {
-    try {
-      return new Date(ms).toLocaleString();
-    } catch {
-      return "";
-    }
-  }
-
   function formatDuration(rec) {
     const from = rec.answeredAt;
     if (!rec.endedAt || !from) return "";
@@ -526,19 +525,33 @@
     showLoginError("Session expired. Sign in again.");
   }
 
+  function setHistoryLoading(loading) {
+    state.historyLoading = loading;
+    els.refreshRecordingsBtn?.classList.toggle("spinning", loading);
+    // First load: show placeholder rows instead of a blank panel.
+    if (loading && !state.historyCalls) renderHistorySkeleton();
+  }
+
   async function loadRecordings() {
     if (!els.recordingsList || !state.token) return;
+    if (state.historyLoading) return;
+    setHistoryLoading(true);
     try {
-      renderHistory(await fetchCallHistory());
+      state.historyCalls = await fetchCallHistory();
+      renderHistory();
     } catch (err) {
       if (err.sessionExpired) {
         handleSessionExpired();
         return;
       }
       console.warn("loadRecordings failed", err);
-      els.recordingsEmpty.hidden = false;
-      els.recordingsEmpty.textContent = "Could not load call history.";
+      state.historyCalls = null;
       els.recordingsList.innerHTML = "";
+      els.recordsFilters.hidden = true;
+      els.recordingsCount.hidden = true;
+      showHistoryEmpty("Couldn't load calls", "Check your connection and tap refresh.", true);
+    } finally {
+      setHistoryLoading(false);
     }
   }
 
@@ -612,80 +625,307 @@
     });
   }
 
-  function renderHistory(calls) {
+  const ICONS = {
+    incoming:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7 7 17M7 9.5V17h7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    outgoing:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9.5 7H17v7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    phone:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 3.8c.5-.5 1.3-.5 1.7.1l1.4 2.1c.3.5.2 1.2-.2 1.6l-1 1c1.2 2.4 3.1 4.2 5.5 5.5l1-1c.4-.4 1.1-.5 1.6-.2l2.1 1.4c.6.4.6 1.2.1 1.7l-1.3 1.3c-.5.5-1.2.7-1.9.5-3.3-.8-6.3-2.9-8.7-5.3S4.1 8.3 3.3 5c-.2-.7 0-1.4.5-1.9l1.4-1.3z" fill="currentColor"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
+    pause:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/></svg>',
+    wave: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  };
+
+  const AVATAR_HUES = [172, 205, 260, 330, 28, 140, 190, 290];
+
+  function avatarHue(name) {
+    let h = 0;
+    for (const ch of String(name || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return AVATAR_HUES[h % AVATAR_HUES.length];
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function dayKey(ms) {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  }
+
+  function dayLabel(ms) {
+    const d = new Date(ms);
+    const today = new Date();
+    const yesterday = new Date();
+    yesterday.setDate(today.getDate() - 1);
+    if (dayKey(ms) === dayKey(today)) return "Today";
+    if (dayKey(ms) === dayKey(yesterday)) return "Yesterday";
+    const sameYear = d.getFullYear() === today.getFullYear();
+    return d.toLocaleDateString([], {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      ...(sameYear ? {} : { year: "numeric" }),
+    });
+  }
+
+  function timeOfDay(ms) {
+    try {
+      return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function clockText(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+    const total = Math.floor(seconds);
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+  }
+
+  function isMissed(rec) {
+    return describeCall(rec).tone === "bad";
+  }
+
+  function showHistoryEmpty(title, text, isError = false) {
+    els.recordingsEmpty.hidden = false;
+    els.recordingsEmpty.classList.toggle("is-error", isError);
+    els.recordingsEmpty.querySelector(".empty-title").textContent = title;
+    els.recordingsEmptyText.textContent = text;
+  }
+
+  function renderHistorySkeleton() {
+    els.recordingsEmpty.hidden = true;
     els.recordingsList.innerHTML = "";
+    const group = el("div", "call-group skeleton");
+    for (let i = 0; i < 4; i += 1) {
+      const row = el("div", "call-row");
+      row.append(el("span", "sk sk-avatar"), el("span", "sk sk-lines"));
+      group.append(row);
+    }
+    els.recordingsList.append(group);
+  }
+
+  function updateFilterUi(calls) {
+    const counts = {
+      all: calls.length,
+      missed: calls.filter(isMissed).length,
+      recorded: calls.filter((c) => combinedFile(c)).length,
+    };
+    els.recordsFilters.hidden = calls.length === 0;
+    els.recordsFilters.querySelectorAll("[data-filter]").forEach((btn) => {
+      const active = btn.dataset.filter === state.historyFilter;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+    els.recordsFilters.querySelectorAll("[data-count]").forEach((span) => {
+      const n = counts[span.dataset.count];
+      span.textContent = n ? String(n) : "";
+    });
+    els.recordingsCount.hidden = calls.length === 0;
+    els.recordingsCount.textContent = String(calls.length);
+  }
+
+  /** A compact player: play/pause, seek bar, elapsed / total. */
+  function buildPlayer(rec, file) {
+    const wrap = el("div", "rec-player");
+    const playBtn = el("button", "rec-play");
+    playBtn.type = "button";
+    playBtn.setAttribute("aria-label", "Play recording");
+    playBtn.innerHTML = ICONS.play;
+
+    const body = el("div", "rec-body");
+    const seek = document.createElement("input");
+    seek.type = "range";
+    seek.className = "rec-seek";
+    seek.min = "0";
+    seek.max = "1000";
+    seek.value = "0";
+    seek.setAttribute("aria-label", `Seek recording with ${rec.peerName || "contact"}`);
+
+    const meta = el("div", "rec-meta");
+    const timeEl = el("span", "rec-time");
+    const fallback =
+      rec.answeredAt && rec.endedAt ? Math.max(0, (rec.endedAt - rec.answeredAt) / 1000) : NaN;
+    timeEl.textContent = Number.isFinite(fallback) ? clockText(fallback) : "0:00";
+    const sizeEl = el("span", "rec-size");
+    sizeEl.innerHTML = ICONS.wave;
+    sizeEl.append(document.createTextNode(formatBytes(file.size)));
+    meta.append(timeEl, sizeEl);
+    body.append(seek, meta);
+
+    const audio = document.createElement("audio");
+    audio.preload = "none";
+    audio.src = file.url;
+    audio.controlsList?.add("nodownload");
+    audio.addEventListener("contextmenu", (event) => event.preventDefault());
+    attachUrlRefresh(audio, rec.callId);
+
+    // MediaRecorder output often reports Infinity; fall back to call length.
+    const total = () =>
+      Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallback;
+
+    const paint = () => {
+      const t = total();
+      const ratio = Number.isFinite(t) && t > 0 ? Math.min(1, audio.currentTime / t) : 0;
+      if (!seek.matches(":active")) seek.value = String(Math.round(ratio * 1000));
+      seek.style.setProperty("--progress", `${ratio * 100}%`);
+      const started = audio.currentTime > 0 || !audio.paused;
+      timeEl.textContent = started
+        ? `${clockText(audio.currentTime)} / ${clockText(t)}`
+        : clockText(t);
+    };
+
+    const setPlaying = (playing) => {
+      wrap.classList.toggle("playing", playing);
+      playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+      playBtn.setAttribute("aria-label", playing ? "Pause recording" : "Play recording");
+    };
+
+    playBtn.addEventListener("click", () => {
+      if (audio.paused) {
+        // Only one recording plays at a time.
+        els.recordingsList.querySelectorAll("audio").forEach((other) => {
+          if (other !== audio) other.pause();
+        });
+        wrap.classList.add("loading");
+        void audio.play().catch(() => wrap.classList.remove("loading"));
+      } else {
+        audio.pause();
+      }
+    });
+
+    seek.addEventListener("input", () => {
+      const t = total();
+      const ratio = Number(seek.value) / 1000;
+      seek.style.setProperty("--progress", `${ratio * 100}%`);
+      if (Number.isFinite(t) && t > 0) audio.currentTime = ratio * t;
+    });
+
+    audio.addEventListener("playing", () => {
+      wrap.classList.remove("loading");
+      setPlaying(true);
+    });
+    audio.addEventListener("pause", () => setPlaying(false));
+    audio.addEventListener("ended", () => {
+      setPlaying(false);
+      audio.currentTime = 0;
+      paint();
+    });
+    audio.addEventListener("timeupdate", paint);
+    audio.addEventListener("loadedmetadata", paint);
+    audio.addEventListener("durationchange", paint);
+
+    wrap.append(playBtn, body, audio);
+    return wrap;
+  }
+
+  function buildCallRow(rec) {
+    const { label, tone } = describeCall(rec);
+    const outgoing = rec.role === "caller";
+    const file = combinedFile(rec);
+    const name = rec.peerName || "Unknown";
+
+    const row = el("article", `call-row${tone ? ` tone-${tone}` : ""}`);
+    row.title = rec.callId;
+
+    const main = el("div", "call-row-main");
+
+    const avatar = el("span", "avatar call-avatar", initials(name));
+    avatar.style.setProperty("--hue", String(avatarHue(name)));
+
+    const meta = el("div", "call-meta");
+    const nameEl = el("p", "call-name", name);
+    const sub = el("p", "call-sub");
+    const dir = el("span", "call-dir");
+    dir.innerHTML = outgoing ? ICONS.outgoing : ICONS.incoming;
+    sub.append(dir, el("span", "call-label", label));
+    const duration = formatDuration(rec);
+    if (duration && rec.status === "completed") {
+      sub.append(el("span", "call-dot", "·"), el("span", "call-duration", duration));
+    }
+    if (rec.status === "ringing" || rec.status === "connected") {
+      row.classList.add("live");
+    }
+    meta.append(nameEl, sub);
+
+    const side = el("div", "call-side");
+    side.append(el("span", "call-time", timeOfDay(rec.startedAt)));
+    if (rec.peerId && rec.status !== "ringing" && rec.status !== "connected") {
+      const backBtn = el("button", "call-back-btn");
+      backBtn.type = "button";
+      backBtn.title = `Call ${name}`;
+      backBtn.setAttribute("aria-label", `Call back ${name}`);
+      backBtn.innerHTML = ICONS.phone;
+      backBtn.disabled = Boolean(state.callId);
+      backBtn.addEventListener("click", () => {
+        switchTab("dial");
+        void placeCall(rec.peerId, rec.peerName || "contact");
+      });
+      side.append(backBtn);
+    }
+
+    main.append(avatar, meta, side);
+    row.append(main);
+    if (file) row.append(buildPlayer(rec, file));
+    return row;
+  }
+
+  function renderHistory() {
+    const calls = state.historyCalls || [];
+    els.recordingsList.innerHTML = "";
+    updateFilterUi(calls);
 
     if (!calls.length) {
-      els.recordingsEmpty.hidden = false;
-      els.recordingsEmpty.textContent =
-        "No calls yet. Your calls and recordings will show up here.";
+      showHistoryEmpty("No calls yet", "Your calls and recordings will show up here.");
+      return;
+    }
+
+    const shown = calls.filter((rec) => {
+      if (state.historyFilter === "missed") return isMissed(rec);
+      if (state.historyFilter === "recorded") return Boolean(combinedFile(rec));
+      return true;
+    });
+
+    if (!shown.length) {
+      showHistoryEmpty(
+        state.historyFilter === "missed" ? "No missed calls" : "No recordings",
+        state.historyFilter === "missed"
+          ? "You're all caught up."
+          : "Answered calls are recorded and appear here.",
+      );
       return;
     }
 
     els.recordingsEmpty.hidden = true;
 
-    for (const rec of calls) {
-      const { label, tone } = describeCall(rec);
-      const file = combinedFile(rec);
-
-      const card = document.createElement("article");
-      card.className = "recording-card";
-
-      const header = document.createElement("header");
-      const who = document.createElement("div");
-      const nameEl = document.createElement("p");
-      nameEl.className = "recording-id";
-      nameEl.textContent = rec.peerName || "Unknown";
-      nameEl.title = rec.callId;
-      const statusEl = document.createElement("p");
-      statusEl.className = `call-status-label${tone ? ` ${tone}` : ""}`;
-      statusEl.textContent = label;
-      who.append(nameEl, statusEl);
-
-      const side = document.createElement("div");
-      side.className = "call-side";
-      const timeEl = document.createElement("p");
-      timeEl.className = "recording-time";
-      const duration = formatDuration(rec);
-      timeEl.textContent =
-        formatWhen(rec.startedAt) + (duration ? ` · ${duration}` : "");
-      side.append(timeEl);
-
-      if (rec.peerId && rec.status !== "ringing" && rec.status !== "connected") {
-        const backBtn = document.createElement("button");
-        backBtn.type = "button";
-        backBtn.className = "btn ghost compact";
-        backBtn.textContent = "Call back";
-        backBtn.disabled = Boolean(state.callId);
-        backBtn.addEventListener("click", () => {
-          switchTab("dial");
-          void placeCall(rec.peerId, rec.peerName || "contact");
-        });
-        side.append(backBtn);
+    let currentKey = null;
+    let group = null;
+    for (const rec of shown) {
+      const key = dayKey(rec.startedAt);
+      if (key !== currentKey) {
+        currentKey = key;
+        const section = el("section", "call-day");
+        section.append(el("h3", "call-day-label", dayLabel(rec.startedAt)));
+        group = el("div", "call-group");
+        section.append(group);
+        els.recordingsList.append(section);
       }
-
-      header.append(who, side);
-      card.append(header);
-
-      if (file) {
-        const row = document.createElement("div");
-        row.className = "recording-file";
-        const fileLabel = document.createElement("label");
-        fileLabel.textContent = `Recording · ${formatBytes(file.size)}`;
-        const audio = document.createElement("audio");
-        audio.controls = true;
-        audio.controlsList.add("nodownload");
-        audio.preload = "none";
-        audio.src = file.url;
-        audio.addEventListener("contextmenu", (event) => event.preventDefault());
-        attachUrlRefresh(audio, rec.callId);
-        row.append(fileLabel, audio);
-        card.append(row);
-      }
-
-      els.recordingsList.append(card);
+      group.append(buildCallRow(rec));
     }
   }
+
+  els.recordsFilters?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-filter]");
+    if (!btn || btn.dataset.filter === state.historyFilter) return;
+    state.historyFilter = btn.dataset.filter;
+    renderHistory();
+  });
 
   // ---------------------------------------------------------------------------
   // WebRTC
@@ -896,6 +1136,7 @@
     state.email = null;
     localStorage.removeItem(AUTH_TOKEN_KEY);
     els.recordingsList.innerHTML = "";
+    state.historyCalls = null;
     if (token) socket.emit("user:logout");
     endLocalCall("");
     els.mainPanel.hidden = true;

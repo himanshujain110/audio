@@ -125,16 +125,56 @@
             <!-- Records -->
             <div id="tabRecords" class="tab-panel" data-tab="records" hidden>
               <div id="recordingsPanel" class="records">
-                <div class="section-head">
-                  <h2>Records</h2>
-                  <button id="refreshRecordingsBtn" type="button" class="btn ghost compact">
-                    Refresh
+                <div class="section-head records-head">
+                  <div class="records-title">
+                    <h2>Records</h2>
+                    <span id="recordingsCount" class="count-pill" hidden>0</span>
+                  </div>
+                  <button
+                    id="refreshRecordingsBtn"
+                    type="button"
+                    class="icon-btn"
+                    title="Refresh"
+                    aria-label="Refresh call history"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.9"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
                   </button>
                 </div>
-                <p id="recordingsEmpty" class="hint empty-hint">
-                  No calls yet. Your calls and recordings will show up here.
-                </p>
-                <div id="recordingsList" class="recordings"></div>
+                <div id="recordsFilters" class="filter-chips" role="tablist" aria-label="Filter calls" hidden>
+                  <button type="button" class="chip active" data-filter="all" role="tab" aria-selected="true">
+                    All <span class="chip-count" data-count="all"></span>
+                  </button>
+                  <button type="button" class="chip" data-filter="missed" role="tab" aria-selected="false">
+                    Missed <span class="chip-count" data-count="missed"></span>
+                  </button>
+                  <button type="button" class="chip" data-filter="recorded" role="tab" aria-selected="false">
+                    Recorded <span class="chip-count" data-count="recorded"></span>
+                  </button>
+                </div>
+                <div id="recordingsEmpty" class="empty-state">
+                  <div class="empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <path
+                        d="M7.2 3.8c.5-.5 1.3-.5 1.7.1l1.4 2.1c.3.5.2 1.2-.2 1.6l-1 1c1.2 2.4 3.1 4.2 5.5 5.5l1-1c.4-.4 1.1-.5 1.6-.2l2.1 1.4c.6.4.6 1.2.1 1.7l-1.3 1.3c-.5.5-1.2.7-1.9.5-3.3-.8-6.3-2.9-8.7-5.3S4.1 8.3 3.3 5c-.2-.7 0-1.4.5-1.9l1.4-1.3z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                  </div>
+                  <p class="empty-title">No calls yet</p>
+                  <p id="recordingsEmptyText" class="hint">
+                    Your calls and recordings will show up here.
+                  </p>
+                </div>
+                <div id="recordingsList" class="recordings" aria-live="polite"></div>
               </div>
             </div>
           </div>
