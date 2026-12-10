@@ -88,6 +88,7 @@ See `server/.env.example`:
 |---|---|---|
 | `PORT` | `3000` | HTTP + Socket.io |
 | `STORAGE_MODE` | `local` | `local` or `s3` |
+| `RECORDING_URL_SECRET` | _(random per start)_ | Signs local playback URLs. Set it so links survive a restart |
 | `RECORDINGS_DIR` | `./recordings` | Relative to `server/`. On Vercel defaults to `/tmp/recordings` (writable); do not use paths under `/var/task` |
 | `FFMPEG_PATH` | _(ffmpeg-static)_ | Override binary path |
 | `STUN_URL` | Google public STUN | |
@@ -106,8 +107,10 @@ See `server/.env.example`:
 |---|---|---|
 | `GET` | `/` | Client UI |
 | `GET` | `/health` | `{ status, onlineUsers, activeCalls, storageMode }` |
-| `GET` | `/api/recordings` | List recorded calls + playback URLs |
-| `GET` | `/recordings/*` | Static files (local mode only) |
+| `GET` | `/api/recordings` | **Auth required** (`Authorization: Bearer <token>`). The signed-in user's own calls (last 50) with playback URLs |
+| `GET` | `/api/recordings/:callId/:file` | Local mode only. Plays a file via the signed URL from the list (expires after 15 min) |
+
+Recordings are private: only the two people on a call can list or play it. Who was on each call is stored in the `calls` collection. Recordings made before this was added have no such record and are not listed.
 
 ## Call flow (short)
 

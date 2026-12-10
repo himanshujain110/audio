@@ -33,6 +33,8 @@ export interface AppConfig {
   mongoUri: string;
   /** Database name on the cluster. Defaults to "audio". */
   mongoDbName: string;
+  /** HMAC secret for signed local playback URLs (random per process if unset) */
+  recordingUrlSecret: string | undefined;
 }
 
 function requireEnv(name: string, fallback?: string): string {
@@ -141,6 +143,7 @@ function loadConfig(): AppConfig {
     iceServers: buildIceServers(stunUrl, turnUrl, turnUsername, turnPassword),
     mongoUri,
     mongoDbName,
+    recordingUrlSecret: optionalEnv("RECORDING_URL_SECRET"),
   };
 }
 

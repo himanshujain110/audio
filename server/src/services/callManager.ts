@@ -6,6 +6,7 @@ import {
   findUsersByIdentity,
   getUserByToken,
 } from "./authService.js";
+import { recordCallEnded, recordCallStarted } from "./callRecords.js";
 import type {
   CallEndReason,
   CallRole,
@@ -309,6 +310,17 @@ export class CallManager {
     }
 
     session.state = "connected";
+    // Ownership record: only these two users may list or play the recording.
+    void recordCallStarted({
+      callId: session.callId,
+      callerId: session.callerId,
+      calleeId: session.calleeId,
+      callerName: this.displayName(session.callerId),
+      calleeName: this.displayName(session.calleeId),
+      startedAt: new Date(),
+    }).catch((err: unknown) => {
+      console.error(`[call] could not save call record ${session.callId}`, err);
+    });
     session.bridge = new CallBridge(
       session.callId,
       config.iceServers,
@@ -595,6 +607,11 @@ export class CallManager {
         reason === "disconnect" ||
         reason === "failed"
       ) {
+        try {
+          await recordCallEnded(callId, reason);
+        } catch (err) {
+          console.error(`[call] could not mark call ended ${callId}`, err);
+        }
         try {
           await this.storage.saveCallRecordings(callId);
         } catch (err) {

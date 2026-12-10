@@ -81,6 +81,8 @@
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tabBtn === tab);
     });
+    // Playback links expire, so fetch fresh ones whenever Records opens.
+    if (tab === "records") void loadRecordings();
   }
 
   document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
@@ -502,10 +504,24 @@
     }
   }
 
+  function formatDuration(rec) {
+    if (!rec.endedAt || !rec.startedAt) return "";
+    return formatTimer(Math.max(0, rec.endedAt - rec.startedAt));
+  }
+
   async function loadRecordings() {
-    if (!els.recordingsList) return;
+    if (!els.recordingsList || !state.token) return;
     try {
-      const res = await fetch("/api/recordings");
+      const res = await fetch("/api/recordings", {
+        headers: { Authorization: `Bearer ${state.token}` },
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        els.recordingsEmpty.hidden = false;
+        els.recordingsEmpty.textContent = "Sign in again to see your records.";
+        els.recordingsList.innerHTML = "";
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       renderRecordings(data.recordings || []);
@@ -545,10 +561,14 @@
       const header = document.createElement("header");
       const idEl = document.createElement("p");
       idEl.className = "recording-id";
-      idEl.textContent = rec.callId;
+      idEl.textContent =
+        `${rec.role === "caller" ? "To" : "From"} ${rec.peerName || "Unknown"}`;
+      idEl.title = rec.callId;
       const timeEl = document.createElement("p");
       timeEl.className = "recording-time";
-      timeEl.textContent = formatWhen(rec.createdAt);
+      const duration = formatDuration(rec);
+      timeEl.textContent =
+        formatWhen(rec.startedAt) + (duration ? ` · ${duration}` : "");
       header.append(idEl, timeEl);
       card.append(header);
 
@@ -777,6 +797,7 @@
     state.name = null;
     state.email = null;
     localStorage.removeItem(AUTH_TOKEN_KEY);
+    els.recordingsList.innerHTML = "";
     if (token) socket.emit("user:logout");
     endLocalCall("");
     els.mainPanel.hidden = true;

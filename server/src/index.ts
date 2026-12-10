@@ -6,7 +6,9 @@ import { Server } from "socket.io";
 import { config, SERVER_ROOT } from "./config.js";
 import { connectDatabase } from "./db.js";
 import { authRouter } from "./routes/auth.js";
+import { createRecordingsRouter } from "./routes/recordings.js";
 import { ensureAuthCollections } from "./services/authService.js";
+import { ensureCallCollections } from "./services/callRecords.js";
 import { CallManager } from "./services/callManager.js";
 import { createStorageService } from "./services/storageService.js";
 import type {
@@ -52,26 +54,9 @@ app.get("/health", (_req, res) => {
 
 app.use("/api/auth", authRouter);
 
-app.get("/api/recordings", async (_req, res) => {
-  try {
-    ensureRecordingsDir();
-    const recordings = await storage.listRecordings();
-    res.json({ recordings });
-  } catch (err) {
-    console.error("[api] list recordings failed", err);
-    res.status(500).json({ error: "Failed to list recordings" });
-  }
-});
-
-if (config.storageMode === "local") {
-  app.use(
-    "/recordings",
-    express.static(config.recordingsDir, {
-      fallthrough: false,
-      maxAge: "1h",
-    }),
-  );
-}
+// Recordings are private: listed only to call participants, played through
+// signed expiring URLs. Never serve config.recordingsDir statically.
+app.use("/api/recordings", createRecordingsRouter(storage));
 
 app.use(express.static(CLIENT_DIR));
 
@@ -87,6 +72,7 @@ io.on("connection", (socket) => {
 try {
   await connectDatabase();
   await ensureAuthCollections();
+  await ensureCallCollections();
 } catch (err) {
   console.error("[mongo] connection failed");
   console.error(err instanceof Error ? err.message : err);

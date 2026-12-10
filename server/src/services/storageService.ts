@@ -10,10 +10,15 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "../config.js";
 import type { RecordingInfo } from "../types/call.js";
+import { signedRecordingUrl } from "./recordingAccess.js";
 
 export interface StorageService {
   saveCallRecordings(callId: string): Promise<void>;
-  listRecordings(): Promise<RecordingInfo[]>;
+  /**
+   * Playable files for one call, with short-lived URLs. Callers must check
+   * that the user took part in the call first.
+   */
+  getRecording(callId: string): Promise<RecordingInfo | null>;
 }
 
 const AUDIO_EXT = new Set([".webm", ".ogg", ".opus", ".wav", ".mp3"]);
@@ -30,16 +35,6 @@ function isCombinedAudio(name: string): boolean {
 
 function ensureDirSync(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
-}
-
-async function listLocalCallDirs(root: string): Promise<string[]> {
-  try {
-    ensureDirSync(root);
-    const entries = await fsp.readdir(root, { withFileTypes: true });
-    return entries.filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    return [];
-  }
 }
 
 async function readLocalCall(
@@ -88,22 +83,8 @@ export class LocalStorageService implements StorageService {
     console.log(`[storage] local keep recordings/${callId}/`);
   }
 
-  async listRecordings(): Promise<RecordingInfo[]> {
-    ensureDirSync(this.root);
-    const callIds = await listLocalCallDirs(this.root);
-    const results: RecordingInfo[] = [];
-
-    for (const callId of callIds) {
-      const info = await readLocalCall(
-        this.root,
-        callId,
-        (id, name) => `/recordings/${encodeURIComponent(id)}/${encodeURIComponent(name)}`,
-      );
-      if (info) results.push(info);
-    }
-
-    results.sort((a, b) => b.createdAt - a.createdAt);
-    return results;
+  async getRecording(callId: string): Promise<RecordingInfo | null> {
+    return readLocalCall(this.root, callId, signedRecordingUrl);
   }
 }
 
@@ -176,65 +157,34 @@ export class S3StorageService implements StorageService {
     }
   }
 
-  async listRecordings(): Promise<RecordingInfo[]> {
-    const byCall = new Map<string, RecordingInfo>();
-    let continuationToken: string | undefined;
+  async getRecording(callId: string): Promise<RecordingInfo | null> {
+    const page = await this.client.send(
+      new ListObjectsV2Command({
+        Bucket: this.bucket,
+        Prefix: `${this.prefix}${callId}/`,
+      }),
+    );
 
-    do {
-      const page = await this.client.send(
-        new ListObjectsV2Command({
-          Bucket: this.bucket,
-          Prefix: this.prefix,
-          ContinuationToken: continuationToken,
-        }),
+    const info: RecordingInfo = { callId, files: [], createdAt: Date.now() };
+    for (const obj of page.Contents ?? []) {
+      if (!obj.Key || obj.Size == null || obj.Size <= 0) continue;
+      const name = obj.Key.slice(this.prefix.length + callId.length + 1);
+      if (!name || name.includes("/") || !isCombinedAudio(name)) continue;
+
+      const url = await getSignedUrl(
+        this.client,
+        new GetObjectCommand({ Bucket: this.bucket, Key: obj.Key }),
+        { expiresIn: 15 * 60 },
       );
-
-      for (const obj of page.Contents ?? []) {
-        if (!obj.Key || obj.Size == null || obj.Size <= 0) continue;
-        const rest = obj.Key.slice(this.prefix.length);
-        const slash = rest.indexOf("/");
-        if (slash <= 0) continue;
-
-        const callId = rest.slice(0, slash);
-        const name = rest.slice(slash + 1);
-        if (!name || !isCombinedAudio(name)) continue;
-
-        const url = await getSignedUrl(
-          this.client,
-          new GetObjectCommand({
-            Bucket: this.bucket,
-            Key: obj.Key,
-          }),
-          { expiresIn: 3600 },
-        );
-
-        let info = byCall.get(callId);
-        if (!info) {
-          info = {
-            callId,
-            files: [],
-            createdAt: obj.LastModified?.getTime() ?? Date.now(),
-          };
-          byCall.set(callId, info);
-        }
-
-        info.files.push({ name, url, size: obj.Size });
-        if (obj.LastModified) {
-          info.createdAt = Math.min(info.createdAt, obj.LastModified.getTime());
-        }
+      info.files.push({ name, url, size: obj.Size });
+      if (obj.LastModified) {
+        info.createdAt = Math.min(info.createdAt, obj.LastModified.getTime());
       }
-
-      continuationToken = page.IsTruncated
-        ? page.NextContinuationToken
-        : undefined;
-    } while (continuationToken);
-
-    const results = [...byCall.values()];
-    for (const info of results) {
-      info.files.sort((a, b) => a.name.localeCompare(b.name));
     }
-    results.sort((a, b) => b.createdAt - a.createdAt);
-    return results;
+
+    if (info.files.length === 0) return null;
+    info.files.sort((a, b) => a.name.localeCompare(b.name));
+    return info;
   }
 }
 

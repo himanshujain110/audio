@@ -211,14 +211,19 @@ async function testTimeout() {
 }
 
 async function testRecordingsApi() {
-  const data = await fetch(`${URL}/api/recordings`).then((r) => r.json());
-  const hasFiles = (data.recordings || []).some((r) =>
-    (r.files || []).some((f) => f.name.endsWith(".webm")),
+  const anon = await fetch(`${URL}/api/recordings`);
+  const bad = await fetch(`${URL}/api/recordings`, {
+    headers: { Authorization: "Bearer not-a-real-token" },
+  });
+  const unsigned = await fetch(
+    `${URL}/api/recordings/00000000-0000-4000-8000-000000000000/merged.webm`,
   );
+  const legacy = await fetch(`${URL}/recordings/x/merged.webm`);
+  const legacyIsApp = (legacy.headers.get("content-type") || "").includes("text/html");
   ok(
-    "12. GET /api/recordings returns webm entries (from prior real calls)",
-    hasFiles,
-    `${(data.recordings || []).length} call(s)`,
+    "12. Recordings are private (401 without/with bad token, 404 unsigned, no static route)",
+    anon.status === 401 && bad.status === 401 && unsigned.status === 404 && legacyIsApp,
+    `anon=${anon.status} bad=${bad.status} unsigned=${unsigned.status} legacy=${legacy.status}`,
   );
 }
 

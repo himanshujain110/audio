@@ -62,7 +62,7 @@ export interface CallSession {
   bridge?: CallBridgeHandle | null;
 }
 
-/** Recording metadata returned by GET /api/recordings */
+/** Playable files for one call, as found in storage */
 export interface RecordingInfo {
   callId: string;
   files: {
@@ -71,6 +71,17 @@ export interface RecordingInfo {
     size: number;
   }[];
   createdAt: number;
+}
+
+/** One entry of GET /api/recordings, from the signed-in user's point of view */
+export interface CallRecordingItem {
+  callId: string;
+  role: CallRole;
+  /** The other participant's display name */
+  peerName: string;
+  startedAt: number;
+  endedAt: number | null;
+  files: RecordingInfo["files"];
 }
 
 // ---------------------------------------------------------------------------
