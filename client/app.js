@@ -416,7 +416,7 @@
       wrap.className = "avatar-wrap";
       const av = document.createElement("span");
       av.className = "avatar";
-      av.textContent = initials(entry.name || userId);
+      av.textContent = initials(entry.name || "?");
       const dot = document.createElement("span");
       dot.className = `online-dot${busy ? " busy" : ""}`;
       dot.title = busy ? "In a call" : "Available";
@@ -426,11 +426,8 @@
       meta.className = "online-meta";
       const name = document.createElement("div");
       name.className = "online-name";
-      name.textContent = entry.name || userId;
-      const email = document.createElement("div");
-      email.className = "online-email";
-      email.textContent = entry.email || "";
-      meta.append(name, email);
+      name.textContent = entry.name || "Unknown";
+      meta.append(name);
 
       left.append(wrap, meta);
       li.append(left);
@@ -441,11 +438,9 @@
         callBtn.className = "btn primary compact";
         callBtn.textContent = "Call";
         callBtn.addEventListener("click", () => {
-          els.targetInput.value = entry.email || entry.name || userId;
+          // Dial by id: the online list carries no emails, and names can repeat.
           switchTab("dial");
-          if (!state.callId) {
-            els.callForm.requestSubmit();
-          }
+          void placeCall(userId, entry.name || "contact");
         });
         li.append(callBtn);
       } else if (busy) {
@@ -896,10 +891,12 @@
   // Outgoing call
   // ---------------------------------------------------------------------------
 
-  els.callForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!state.userId || state.callId) return;
-    const to = els.targetInput.value.trim();
+  /**
+   * @param {string} to  what the server resolves: user id, email, or name
+   * @param {string} label  what to show while calling
+   */
+  async function placeCall(to, label) {
+    if (!state.userId || state.callId || els.callBtn.disabled) return;
     if (!to) return;
     ensureAudioCtx();
     els.callBtn.disabled = true;
@@ -913,8 +910,14 @@
       setCallStatus(micErrorMessage(err), "bad");
       return;
     }
-    setCallStatus(`Calling ${to}…`);
+    setCallStatus(`Calling ${label}…`);
     socket.emit("call:initiate", { to });
+  }
+
+  els.callForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const to = els.targetInput.value.trim();
+    void placeCall(to, to);
   });
 
   socket.on("call:ringing", ({ callId, to }) => {

@@ -15,6 +15,7 @@ import type {
   IceCandidateInit,
   ServerToClientEvents,
   SocketData,
+  UsersOnlinePayload,
 } from "../types/call.js";
 import type { StorageService } from "./storageService.js";
 import { CallBridge } from "./webrtcBridge.js";
@@ -50,7 +51,7 @@ export class CallManager {
   /** userId -> callId (at most one active call per user) */
   private readonly userCall = new Map<string, string>();
   /** userId -> display profile for contacts and call screens */
-  private readonly profiles = new Map<string, { name: string; email: string }>();
+  private readonly profiles = new Map<string, { name: string }>();
   /** callIds currently being cleaned up (idempotent) */
   private readonly cleaning = new Set<string>();
 
@@ -75,14 +76,15 @@ export class CallManager {
     return this.profiles.get(userId)?.name || userId;
   }
 
-  private getOnlineUsersPayload() {
+  private getOnlineUsersPayload(): UsersOnlinePayload {
+    // Sent to every connected user, so only what the contact list needs:
+    // never emails or other contact details.
     const users = [...this.users.keys()]
       .map((userId) => {
         const profile = this.profiles.get(userId);
         return {
           userId,
           name: profile?.name || userId,
-          email: profile?.email || "",
           busy: this.userCall.has(userId),
         };
       })
@@ -157,7 +159,7 @@ export class CallManager {
 
     this.users.set(user.id, socket.id);
     this.socketToUser.set(socket.id, user.id);
-    this.profiles.set(user.id, { name: user.name, email: user.email });
+    this.profiles.set(user.id, { name: user.name });
     socket.data.userId = user.id;
     socket.data.name = user.name;
     socket.data.email = user.email;

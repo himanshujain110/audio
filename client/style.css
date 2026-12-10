@@ -484,14 +484,6 @@ body {
   white-space: nowrap;
 }
 
-.online-email {
-  color: var(--muted);
-  font-size: 0.75rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .online-item .btn.compact {
   flex-shrink: 0;
   min-width: 4.25rem;

@@ -133,10 +133,10 @@ export interface UserErrorPayload {
   message: string;
 }
 
+/** Presence entry broadcast to every signed-in user: keep it free of contact details */
 export interface OnlineUserInfo {
   userId: string;
   name: string;
-  email: string;
   /** True when the user is ringing or in a connected call */
   busy: boolean;
 }
