@@ -104,10 +104,8 @@
                 <span class="hello-online" aria-hidden="true"></span>
               </span>
               <span class="hello-text">
-                <span class="hello-line">
-                  <span id="greetLabel" class="hello-greet">Welcome back</span>
-                  <span class="hello-name" id="selfId"></span>
-                </span>
+                <span id="greetLabel" class="hello-greet">Welcome back</span>
+                <span class="hello-name" id="selfId"></span>
                 <span class="hello-email" id="selfEmail"></span>
               </span>
               <span class="hello-chevron" aria-hidden="true">
@@ -223,15 +221,31 @@
                   <div class="avatar-current">
                     <span id="avatarPreview" class="avatar avatar-preview">?</span>
                     <div class="avatar-current-text">
-                      <p class="settings-label">Pick an emoji</p>
+                      <p class="settings-label">Your picture</p>
                       <p class="avatar-hint">Everyone you call will see it.</p>
                     </div>
-                    <button id="avatarResetBtn" type="button" class="btn ghost compact" hidden>
-                      Use initials
+                    <button
+                      id="avatarToggleBtn"
+                      type="button"
+                      class="avatar-toggle"
+                      aria-expanded="false"
+                      aria-controls="avatarPickerBody"
+                    >
+                      <span class="avatar-toggle-label">Change</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m6 9.5 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
                     </button>
                   </div>
-                  <div id="avatarTabs" class="avatar-tabs" role="tablist" aria-label="Emoji groups"></div>
-                  <div id="avatarGrid" class="avatar-grid" role="radiogroup" aria-labelledby="avatarTitle"></div>
+                  <div id="avatarPickerBody" class="avatar-picker-body" inert>
+                    <div class="avatar-picker-inner">
+                      <div id="avatarTabs" class="avatar-tabs" role="tablist" aria-label="Emoji groups"></div>
+                      <div id="avatarGrid" class="avatar-grid" role="radiogroup" aria-labelledby="avatarTitle"></div>
+                      <button id="avatarResetBtn" type="button" class="avatar-reset" hidden>
+                        Use my initials instead
+                      </button>
+                    </div>
+                  </div>
                   <p id="avatarStatus" class="form-status" aria-live="polite" hidden></p>
                 </div>
               </section>
@@ -408,6 +422,11 @@
 
         <!-- Outgoing call overlay -->
         <div id="outgoingPanel" class="call-overlay" hidden>
+          <div class="call-brand">
+            <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-brand-name">Vaani</span>
+            <span class="call-brand-kind">Voice call</span>
+          </div>
           <p class="label">Calling</p>
           <div id="outgoingAvatar" class="avatar xl pulse-ring">?</div>
           <p id="outgoingTarget" class="peer"></p>
@@ -415,10 +434,25 @@
           <button id="cancelBtn" type="button" class="btn circle danger" title="Cancel">
             ✕
           </button>
+          <footer class="brand-footer call-sponsor">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </div>
 
         <!-- In-call overlay -->
         <div id="inCallPanel" class="call-overlay in-call" hidden>
+          <div class="call-brand">
+            <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-brand-name">Vaani</span>
+            <span class="call-brand-kind">Voice call</span>
+          </div>
           <p class="label">In call</p>
           <div id="inCallAvatar" class="avatar xl">?</div>
           <p id="inCallPeer" class="peer"></p>
@@ -431,6 +465,16 @@
               ✕
             </button>
           </div>
+          <footer class="brand-footer call-sponsor">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </div>
 
         <!-- Incoming call overlay -->
@@ -442,7 +486,12 @@
           aria-modal="true"
           aria-labelledby="incomingTitle"
         >
-          <p class="label">Incoming call</p>
+          <div class="call-brand">
+            <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-brand-name">Vaani</span>
+            <span class="call-brand-kind">Incoming</span>
+          </div>
+          <p class="label">Incoming Vaani call</p>
           <div id="incomingAvatar" class="avatar xl pulse-ring">?</div>
           <p id="incomingTitle" class="peer">
             <span id="incomingFrom"></span>
@@ -455,6 +504,16 @@
               ✓
             </button>
           </div>
+          <footer class="brand-footer call-sponsor">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </div>
       </div>
     </div>

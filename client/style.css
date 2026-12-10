@@ -527,8 +527,8 @@ body {
 }
 
 .hello-avatar .avatar.self-avatar {
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   border-radius: 12px;
   font-size: 0.9rem;
   border: 2px solid var(--surface);
@@ -553,17 +553,10 @@ body {
   flex: 1;
 }
 
-.hello-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.3rem;
-  min-width: 0;
-}
-
 .hello-greet {
-  flex-shrink: 0;
-  font-size: 0.82rem;
+  font-size: 0.7rem;
   font-weight: 500;
+  line-height: 1.25;
   color: var(--muted);
 }
 
@@ -583,8 +576,8 @@ body {
 }
 
 .hello-email {
-  margin-top: 0.05rem;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+  line-height: 1.25;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2207,14 +2200,6 @@ img {
   color: var(--muted);
 }
 
-.avatar-current .btn.compact {
-  flex-shrink: 0;
-}
-
-.avatar-current .btn[hidden] {
-  display: none;
-}
-
 .avatar-tabs {
   display: flex;
   gap: 0.35rem;
@@ -2367,5 +2352,314 @@ img {
 
   .avatar-grid {
     scroll-behavior: auto;
+  }
+}
+
+/* Collapsible emoji picker */
+.avatar-preview {
+  cursor: pointer;
+}
+
+.avatar-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.45rem 0.6rem 0.45rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--accent-rgb) / 0.3);
+  background: rgb(var(--accent-rgb) / 0.1);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.avatar-toggle:hover {
+  background: rgb(var(--accent-rgb) / 0.18);
+}
+
+.avatar-toggle svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.25s ease;
+}
+
+.avatar-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.avatar-toggle:focus-visible {
+  outline: 2px solid rgb(var(--accent-rgb) / 0.6);
+  outline-offset: 2px;
+}
+
+/* Animates height via grid rows: 0fr (closed) to 1fr (open) */
+.avatar-picker-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: -0.85rem; /* cancels the card gap while closed */
+  opacity: 0;
+  transition:
+    grid-template-rows 0.3s ease,
+    margin-top 0.3s ease,
+    opacity 0.2s ease;
+}
+
+.avatar-picker-body.open {
+  grid-template-rows: 1fr;
+  margin-top: 0;
+  opacity: 1;
+}
+
+.avatar-picker-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  gap: 0.85rem;
+  padding: 0 0.95rem;
+  margin: 0 -0.95rem;
+}
+
+.avatar-reset {
+  justify-self: center;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  padding: 0.2rem 0.4rem;
+}
+
+.avatar-reset:hover {
+  color: var(--ink);
+}
+
+.avatar-reset[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-picker-body,
+  .avatar-toggle svg {
+    transition: none;
+  }
+}
+
+/* ----- Vaani brand badge on call screens ----- */
+.call-brand {
+  position: absolute;
+  top: 3rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.42rem 0.85rem 0.42rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--accent-rgb) / 0.35);
+  background:
+    linear-gradient(135deg, rgb(var(--accent-rgb) / 0.18), rgb(var(--accent-soft-rgb) / 0.06)),
+    rgb(var(--fg-rgb) / 0.04);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px -12px rgb(var(--accent-rgb) / 0.7);
+  white-space: nowrap;
+  animation: call-brand-in 0.5s ease-out;
+}
+
+/* Little live sound-wave: says "voice" at a glance */
+.call-brand-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+}
+
+.call-brand-wave i {
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--accent-soft), var(--accent));
+  transform-origin: center;
+  animation: call-wave 1s ease-in-out infinite;
+}
+
+.call-brand-wave i:nth-child(1) { animation-delay: -0.9s; }
+.call-brand-wave i:nth-child(2) { animation-delay: -0.6s; }
+.call-brand-wave i:nth-child(3) { animation-delay: -0.3s; }
+.call-brand-wave i:nth-child(4) { animation-delay: -0.75s; }
+.call-brand-wave i:nth-child(5) { animation-delay: -0.45s; }
+
+.call-brand-name {
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  background: linear-gradient(100deg, var(--ink) 10%, var(--accent) 65%, var(--accent-soft));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.call-brand-kind {
+  position: relative;
+  padding-left: 0.55rem;
+  font-size: 0.68rem;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.call-brand-kind::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateY(-50%);
+}
+
+/* Incoming: the badge pulses with the ring, in the "answer" green */
+.call-overlay.incoming .call-brand {
+  border-color: rgb(var(--success-rgb) / 0.45);
+  box-shadow: 0 0 0 0 rgb(var(--success-rgb) / 0.45);
+  animation:
+    call-brand-in 0.5s ease-out,
+    call-brand-ring 1.6s ease-out 0.5s infinite;
+}
+
+.call-overlay.incoming .call-brand-kind {
+  color: var(--success);
+}
+
+/* Connected: calmer, slower wave */
+.call-overlay.in-call .call-brand-wave i {
+  animation-duration: 1.6s;
+}
+
+@keyframes call-wave {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes call-brand-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes call-brand-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(var(--success-rgb) / 0.45);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 12px rgb(var(--success-rgb) / 0);
+  }
+}
+
+@media (max-width: 640px) {
+  .call-brand {
+    top: calc(1rem + env(safe-area-inset-top, 0px));
+  }
+}
+
+@media (max-width: 640px) and (orientation: landscape) {
+  .call-brand {
+    top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-brand,
+  .call-brand-wave i,
+  .call-overlay.incoming .call-brand {
+    animation: none;
+  }
+
+  .call-brand-wave i {
+    transform: scaleY(0.7);
+  }
+}
+
+/* ----- Vanshiv sponsor on call screens (both caller and receiver) ----- */
+.call-sponsor {
+  position: absolute;
+  left: 50%;
+  bottom: calc(1.75rem + var(--safe-b));
+  transform: translateX(-50%);
+  gap: 0.5rem;
+  animation: fade-up 0.5s ease-out;
+}
+
+.call-sponsor .brand-plate {
+  padding: 0.45rem 1.05rem;
+}
+
+.call-sponsor .brand-plate img {
+  width: 96px;
+}
+
+.call-sponsor .brand-caption {
+  font-size: 0.68rem;
+}
+
+.call-sponsor .brand-caption::before,
+.call-sponsor .brand-caption::after {
+  width: 16px;
+}
+
+@media (max-width: 640px) {
+  .call-sponsor {
+    bottom: calc(1.25rem + var(--safe-b));
+  }
+}
+
+/* Keep the call content between the Vaani badge (top) and the sponsor
+   (bottom): reserve their space so nothing overlaps on any phone. */
+@media (min-height: 601px) {
+  .call-overlay {
+    padding-bottom: calc(6.75rem + var(--safe-b));
+  }
+}
+
+@media (max-width: 640px) and (min-height: 601px) {
+  .call-overlay {
+    padding-top: calc(3.75rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(6.5rem + var(--safe-b));
+  }
+}
+
+/* Too little room (short phones, landscape): keep the call controls clear */
+@media (max-height: 600px) {
+  .call-sponsor {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-sponsor {
+    animation: none;
   }
 }

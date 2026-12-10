@@ -20,6 +20,8 @@
     greetLabel: document.getElementById("greetLabel"),
     avatarPreview: document.getElementById("avatarPreview"),
     avatarResetBtn: document.getElementById("avatarResetBtn"),
+    avatarToggleBtn: document.getElementById("avatarToggleBtn"),
+    avatarPickerBody: document.getElementById("avatarPickerBody"),
     avatarTabs: document.getElementById("avatarTabs"),
     avatarGrid: document.getElementById("avatarGrid"),
     avatarStatus: document.getElementById("avatarStatus"),
@@ -284,7 +286,16 @@
     }
   }
 
+  // The tab title says who is calling, so a ringing Vaani call is
+  // recognisable even from another tab or the taskbar.
+  const BASE_TITLE = document.title;
+
+  function setCallTitle(text) {
+    document.title = text ? `${text} \u00b7 Vaani` : BASE_TITLE;
+  }
+
   function showOutgoing(peerId) {
+    setCallTitle(`Calling ${peerId}\u2026`);
     els.outgoingPanel.hidden = false;
     els.inCallPanel.hidden = true;
     els.incomingBanner.hidden = true;
@@ -293,6 +304,7 @@
   }
 
   function showIncoming(from) {
+    setCallTitle(`\ud83d\udcde ${from} is calling\u2026`);
     els.incomingFrom.textContent = from;
     els.incomingBanner.hidden = false;
     setAvatar(els.incomingAvatar, from, state.peerAvatar);
@@ -306,6 +318,7 @@
 
   function showInCall(peerId) {
     hideIncoming();
+    setCallTitle(`In call with ${peerId}`);
     els.outgoingPanel.hidden = true;
     els.inCallPanel.hidden = false;
     els.inCallPeer.textContent = peerId;
@@ -315,6 +328,7 @@
   }
 
   function resetCallUi(statusText = "", kind = "") {
+    setCallTitle("");
     stopRingtone();
     stopTimer();
     hideIncoming();
@@ -1288,8 +1302,28 @@
     // Lets password managers tie the new password to this account.
     els.pwUsername.value = state.email || "";
     els.avatarStatus.hidden = true;
+    setAvatarPickerOpen(false);
     paintAvatarChoice();
     void loadAvatarGroups();
+  }
+
+  /** Shows or hides the emoji picker under "Your picture". */
+  function setAvatarPickerOpen(open) {
+    const body = els.avatarPickerBody;
+    body.classList.toggle("open", open);
+    body.inert = !open; // closed: its buttons are skipped by Tab and screen readers
+    els.avatarToggleBtn.setAttribute("aria-expanded", String(open));
+    els.avatarToggleBtn.querySelector(".avatar-toggle-label").textContent = open
+      ? "Done"
+      : "Change";
+    if (open) {
+      void loadAvatarGroups().then(() => {
+        // Now that the list is visible it can scroll to the current group.
+        requestAnimationFrame(() => {
+          if (avatarPicker.groupId) scrollToAvatarGroup(avatarPicker.groupId, false);
+        });
+      });
+    }
   }
 
   // ----- Emoji profile picture -----
@@ -1495,6 +1529,13 @@
   });
 
   els.avatarResetBtn.addEventListener("click", () => void saveAvatar(null));
+
+  els.avatarToggleBtn.addEventListener("click", () => {
+    setAvatarPickerOpen(!els.avatarPickerBody.classList.contains("open"));
+  });
+
+  // Tapping the big preview opens the picker too.
+  els.avatarPreview.addEventListener("click", () => setAvatarPickerOpen(true));
 
   function setPasswordStatus(message, kind) {
     els.passwordStatus.hidden = !message;
