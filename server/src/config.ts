@@ -33,6 +33,10 @@ export interface AppConfig {
   mongoUri: string;
   /** Database name on the cluster. Defaults to "audio". */
   mongoDbName: string;
+  /** A session expires after this long without use (sliding) */
+  sessionIdleTtlMs: number;
+  /** A session never lives longer than this from sign-in */
+  sessionMaxTtlMs: number;
   /** HMAC secret for signed local playback URLs (random per process if unset) */
   recordingUrlSecret: string | undefined;
 }
@@ -50,6 +54,18 @@ function optionalEnv(name: string): string | undefined {
   if (value === undefined || value.trim() === "") return undefined;
   return value.trim();
 }
+
+function positiveDays(name: string, fallback: number): number {
+  const raw = optionalEnv(name);
+  if (raw === undefined) return fallback;
+  const days = Number(raw);
+  if (!Number.isFinite(days) || days <= 0) {
+    throw new Error(`${name} must be a positive number of days, got "${raw}"`);
+  }
+  return days;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function parseStorageMode(raw: string): StorageMode {
   if (raw === "local" || raw === "s3") return raw;
@@ -98,6 +114,12 @@ function loadConfig(): AppConfig {
   const mongoUri = requireEnv("MONGODB_URI");
   const mongoDbName = optionalEnv("MONGODB_DB") ?? "audio";
 
+  const sessionIdleTtlMs = positiveDays("SESSION_IDLE_DAYS", 7) * DAY_MS;
+  const sessionMaxTtlMs = positiveDays("SESSION_MAX_DAYS", 30) * DAY_MS;
+  if (sessionIdleTtlMs > sessionMaxTtlMs) {
+    throw new Error("SESSION_IDLE_DAYS cannot be larger than SESSION_MAX_DAYS");
+  }
+
   const stunUrl = requireEnv("STUN_URL", "stun:stun.l.google.com:19302");
   const turnUrl = optionalEnv("TURN_URL");
   const turnUsername = optionalEnv("TURN_USERNAME");
@@ -143,6 +165,8 @@ function loadConfig(): AppConfig {
     iceServers: buildIceServers(stunUrl, turnUrl, turnUsername, turnPassword),
     mongoUri,
     mongoDbName,
+    sessionIdleTtlMs,
+    sessionMaxTtlMs,
     recordingUrlSecret: optionalEnv("RECORDING_URL_SECRET"),
   };
 }

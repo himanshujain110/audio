@@ -88,6 +88,8 @@ See `server/.env.example`:
 |---|---|---|
 | `PORT` | `3000` | HTTP + Socket.io |
 | `STORAGE_MODE` | `local` | `local` or `s3` |
+| `SESSION_IDLE_DAYS` | `7` | Sign-in expires after this many days without use (renewed on use) |
+| `SESSION_MAX_DAYS` | `30` | Sign-in never lasts longer than this, even if used every day |
 | `RECORDING_URL_SECRET` | _(random per start)_ | Signs local playback URLs. Set it so links survive a restart |
 | `RECORDINGS_DIR` | `./recordings` | Relative to `server/`. On Vercel defaults to `/tmp/recordings` (writable); do not use paths under `/var/task` |
 | `FFMPEG_PATH` | _(ffmpeg-static)_ | Override binary path |

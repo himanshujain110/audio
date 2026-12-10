@@ -1,6 +1,7 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { MongoServerError, ObjectId } from "mongodb";
+import { config } from "../config.js";
 import { getDb } from "../db.js";
 
 const scryptAsync = promisify(scrypt);
@@ -25,6 +26,20 @@ interface SessionDoc {
   token: string;
   userId: ObjectId;
   createdAt: Date;
+  /** Sliding expiry, capped at createdAt + max TTL. A TTL index deletes the doc. */
+  expiresAt: Date;
+}
+
+/** Renew a session's expiry at most this often, so lookups rarely write. */
+const SESSION_RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+function sessionExpiry(createdAt: Date, now: number): Date {
+  return new Date(
+    Math.min(
+      now + config.sessionIdleTtlMs,
+      createdAt.getTime() + config.sessionMaxTtlMs,
+    ),
+  );
 }
 
 export class AuthError extends Error {
@@ -107,17 +122,43 @@ export async function verifyPassword(
 
 async function createSession(userId: ObjectId): Promise<string> {
   const token = randomBytes(32).toString("hex");
+  const createdAt = new Date();
   await sessionsCollection().insertOne({
     token,
     userId,
-    createdAt: new Date(),
+    createdAt,
+    expiresAt: sessionExpiry(createdAt, createdAt.getTime()),
   });
   return token;
 }
 
 export async function ensureAuthCollections(): Promise<void> {
   await usersCollection().createIndex({ email: 1 }, { unique: true });
-  await sessionsCollection().createIndex({ token: 1 }, { unique: true });
+  const sessions = sessionsCollection();
+  await sessions.createIndex({ token: 1 }, { unique: true });
+  await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+  // Sessions created before expiry existed: the TTL index ignores docs
+  // without expiresAt, so give them one (already-too-old ones expire now).
+  const now = Date.now();
+  const backfilled = await sessions.updateMany(
+    { expiresAt: { $exists: false } },
+    [
+      {
+        $set: {
+          expiresAt: {
+            $min: [
+              { $add: [{ $ifNull: ["$createdAt", new Date(0)] }, config.sessionMaxTtlMs] },
+              new Date(now + config.sessionIdleTtlMs),
+            ],
+          },
+        },
+      },
+    ],
+  );
+  if (backfilled.modifiedCount > 0) {
+    console.log(`[auth] set expiry on ${backfilled.modifiedCount} older session(s)`);
+  }
 }
 
 export async function registerUser(input: {
@@ -169,9 +210,22 @@ export async function loginUser(input: {
   return { token, user: toPublic(user) };
 }
 
+/**
+ * Resolves a live session to its user and slides its expiry forward.
+ * Expired sessions are rejected here even before the TTL monitor
+ * (which runs about once a minute) deletes them.
+ */
 export async function getUserByToken(token: string): Promise<PublicUser | null> {
-  const session = await sessionsCollection().findOne({ token });
+  const sessions = sessionsCollection();
+  const now = Date.now();
+  const session = await sessions.findOne({ token, expiresAt: { $gt: new Date(now) } });
   if (!session) return null;
+
+  const renewed = sessionExpiry(session.createdAt, now);
+  if (renewed.getTime() - session.expiresAt.getTime() >= SESSION_RENEW_INTERVAL_MS) {
+    await sessions.updateOne({ token }, { $set: { expiresAt: renewed } });
+  }
+
   const user = await usersCollection().findOne({ _id: session.userId });
   if (!user) return null;
   return toPublic(user);

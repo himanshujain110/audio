@@ -517,9 +517,9 @@
         cache: "no-store",
       });
       if (res.status === 401) {
-        els.recordingsEmpty.hidden = false;
-        els.recordingsEmpty.textContent = "Sign in again to see your records.";
-        els.recordingsList.innerHTML = "";
+        // Session expired or was revoked: drop the dead token and re-auth.
+        logout();
+        showLoginError("Session expired. Sign in again.");
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
