@@ -66,6 +66,20 @@ export const changePasswordLimiter = rateLimit({
   },
 });
 
+/**
+ * Profile updates per signed-in user: each one is broadcast to everyone
+ * online, so cap how fast one user can trigger that. Runs after requireAuth.
+ */
+export const profileUpdateLimiter = rateLimit({
+  ...common,
+  windowMs: MINUTE,
+  limit: 20,
+  keyGenerator: (req: Request) => {
+    const id = (req as Request & { user?: { id: string } }).user?.id;
+    return id ? `user:${id}` : `ip:${clientIp(req)}`;
+  },
+});
+
 /** Account creation per IP: stops mass sign-ups. */
 export const registerPerIpLimiter = rateLimit({
   ...common,

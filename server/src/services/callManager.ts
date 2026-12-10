@@ -59,7 +59,7 @@ export class CallManager {
   /** userId -> callId (at most one active call per user) */
   private readonly userCall = new Map<string, string>();
   /** userId -> display profile for contacts and call screens */
-  private readonly profiles = new Map<string, { name: string }>();
+  private readonly profiles = new Map<string, { name: string; avatar: string | null }>();
   /** callIds currently being cleaned up (idempotent) */
   private readonly cleaning = new Set<string>();
   /** Cleanups in flight, so shutdown can wait for recordings to finish */
@@ -88,6 +88,18 @@ export class CallManager {
     return this.profiles.get(userId)?.name || userId;
   }
 
+  private displayAvatar(userId: string): string | null {
+    return this.profiles.get(userId)?.avatar ?? null;
+  }
+
+  /** A user changed their profile picture: show it to everyone online now. */
+  updateAvatar(userId: string, avatar: string | null): void {
+    const profile = this.profiles.get(userId);
+    if (!profile) return;
+    profile.avatar = avatar;
+    this.broadcastOnlineUsers();
+  }
+
   private getOnlineUsersPayload(): UsersOnlinePayload {
     // Sent to every connected user, so only what the contact list needs:
     // never emails or other contact details.
@@ -97,6 +109,7 @@ export class CallManager {
         return {
           userId,
           name: profile?.name || userId,
+          avatar: profile?.avatar ?? null,
           busy: this.userCall.has(userId),
         };
       })
@@ -171,7 +184,7 @@ export class CallManager {
 
     this.users.set(user.id, socket.id);
     this.socketToUser.set(socket.id, user.id);
-    this.profiles.set(user.id, { name: user.name });
+    this.profiles.set(user.id, { name: user.name, avatar: user.avatar });
     socket.data.userId = user.id;
     socket.data.name = user.name;
     socket.data.email = user.email;
@@ -182,6 +195,7 @@ export class CallManager {
       userId: user.id,
       name: user.name,
       email: user.email,
+      avatar: user.avatar,
       iceServers: config.iceServers,
     });
     // Includes this socket, now that it is in the room.
@@ -308,10 +322,15 @@ export class CallManager {
       console.error(`[call] could not save call record ${callId}`, err);
     });
 
-    socket.emit("call:ringing", { callId, to: target.name });
+    socket.emit("call:ringing", {
+      callId,
+      to: target.name,
+      toAvatar: this.displayAvatar(calleeId) ?? target.avatar,
+    });
     this.io.to(calleeSocketId).emit("call:incoming", {
       callId,
       from: this.displayName(callerId),
+      fromAvatar: this.displayAvatar(callerId),
     });
     this.broadcastOnlineUsers();
 

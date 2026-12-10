@@ -104,8 +104,10 @@
                 <span class="hello-online" aria-hidden="true"></span>
               </span>
               <span class="hello-text">
-                <span id="greetLabel" class="hello-greet">Welcome back</span>
-                <span class="hello-name" id="selfId"></span>
+                <span class="hello-line">
+                  <span id="greetLabel" class="hello-greet">Welcome back</span>
+                  <span class="hello-name" id="selfId"></span>
+                </span>
                 <span class="hello-email" id="selfEmail"></span>
               </span>
               <span class="hello-chevron" aria-hidden="true">
@@ -214,6 +216,25 @@
                 <h2>Profile</h2>
               </div>
 
+
+              <section class="settings-group" aria-labelledby="avatarTitle">
+                <h3 id="avatarTitle" class="settings-title">Profile picture</h3>
+                <div class="settings-card avatar-card">
+                  <div class="avatar-current">
+                    <span id="avatarPreview" class="avatar avatar-preview">?</span>
+                    <div class="avatar-current-text">
+                      <p class="settings-label">Pick an emoji</p>
+                      <p class="avatar-hint">Everyone you call will see it.</p>
+                    </div>
+                    <button id="avatarResetBtn" type="button" class="btn ghost compact" hidden>
+                      Use initials
+                    </button>
+                  </div>
+                  <div id="avatarTabs" class="avatar-tabs" role="tablist" aria-label="Emoji groups"></div>
+                  <div id="avatarGrid" class="avatar-grid" role="radiogroup" aria-labelledby="avatarTitle"></div>
+                  <p id="avatarStatus" class="form-status" aria-live="polite" hidden></p>
+                </div>
+              </section>
 
               <section class="settings-group" aria-labelledby="appearanceTitle">
                 <h3 id="appearanceTitle" class="settings-title">Appearance</h3>

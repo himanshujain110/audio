@@ -114,6 +114,8 @@ export interface CallHistoryItem {
   /** The other participant, for "call back" */
   peerId: string;
   peerName: string;
+  /** The other participant's current emoji profile picture, if any */
+  peerAvatar: string | null;
   status: CallStatus;
   /** When the call started ringing (answer time for calls saved before history existed) */
   startedAt: number;
@@ -165,6 +167,7 @@ export interface UserRegisteredPayload {
   userId: string;
   name: string;
   email: string;
+  avatar: string | null;
   iceServers: IceServerConfig[];
 }
 
@@ -176,6 +179,7 @@ export interface UserErrorPayload {
 export interface OnlineUserInfo {
   userId: string;
   name: string;
+  avatar: string | null;
   /** True when the user is ringing or in a connected call */
   busy: boolean;
 }
@@ -187,11 +191,13 @@ export interface UsersOnlinePayload {
 export interface CallRingingPayload {
   callId: string;
   to: string;
+  toAvatar: string | null;
 }
 
 export interface CallIncomingPayload {
   callId: string;
   from: string;
+  fromAvatar: string | null;
 }
 
 export interface CallBusyPayload {

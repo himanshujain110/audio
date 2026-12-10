@@ -18,6 +18,11 @@
     selfEmail: document.getElementById("selfEmail"),
     selfAvatar: document.getElementById("selfAvatar"),
     greetLabel: document.getElementById("greetLabel"),
+    avatarPreview: document.getElementById("avatarPreview"),
+    avatarResetBtn: document.getElementById("avatarResetBtn"),
+    avatarTabs: document.getElementById("avatarTabs"),
+    avatarGrid: document.getElementById("avatarGrid"),
+    avatarStatus: document.getElementById("avatarStatus"),
     dialer: document.getElementById("dialer"),
     callForm: document.getElementById("callForm"),
     targetInput: document.getElementById("targetInput"),
@@ -71,8 +76,12 @@
     return s.slice(0, 2).toUpperCase();
   }
 
-  function setAvatar(el, name) {
-    if (el) el.textContent = initials(name);
+  /** Shows an emoji profile picture when there is one, otherwise initials. */
+  function setAvatar(el, name, avatar) {
+    if (!el) return;
+    const emoji = typeof avatar === "string" && avatar ? avatar : "";
+    el.textContent = emoji || initials(name);
+    el.classList.toggle("is-emoji", Boolean(emoji));
   }
 
   function updateGreeting() {
@@ -105,6 +114,13 @@
     });
     // Playback links expire, so fetch fresh ones whenever Records opens.
     if (tab === "records") void loadRecordings();
+    // The emoji list can only scroll once Profile is visible: open it at
+    // the group holding the current pick.
+    if (tab === "profile") {
+      requestAnimationFrame(() => {
+        if (avatarPicker.groupId) scrollToAvatarGroup(avatarPicker.groupId, false);
+      });
+    }
   }
 
   document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
@@ -124,6 +140,10 @@
     iceServers: [],
     callId: null,
     peerId: null,
+    /** The other participant's emoji profile picture, if any */
+    peerAvatar: null,
+    /** This user's emoji profile picture, or null for initials */
+    avatar: null,
     role: null,
     muted: false,
     timerStartedAt: null,
@@ -269,13 +289,13 @@
     els.inCallPanel.hidden = true;
     els.incomingBanner.hidden = true;
     els.outgoingTarget.textContent = peerId;
-    setAvatar(els.outgoingAvatar, peerId);
+    setAvatar(els.outgoingAvatar, peerId, state.peerAvatar);
   }
 
   function showIncoming(from) {
     els.incomingFrom.textContent = from;
     els.incomingBanner.hidden = false;
-    setAvatar(els.incomingAvatar, from);
+    setAvatar(els.incomingAvatar, from, state.peerAvatar);
     startRingtone();
   }
 
@@ -289,7 +309,7 @@
     els.outgoingPanel.hidden = true;
     els.inCallPanel.hidden = false;
     els.inCallPeer.textContent = peerId;
-    setAvatar(els.inCallAvatar, peerId);
+    setAvatar(els.inCallAvatar, peerId, state.peerAvatar);
     setMuted(false);
     startTimer();
   }
@@ -305,6 +325,7 @@
     setMuted(false);
     state.callId = null;
     state.peerId = null;
+    state.peerAvatar = null;
     state.role = null;
     setCallStatus(statusText, kind);
     renderOnlineUsers(state.lastOnlineUsers);
@@ -442,7 +463,7 @@
       wrap.className = "avatar-wrap";
       const av = document.createElement("span");
       av.className = "avatar";
-      av.textContent = initials(entry.name || "?");
+      setAvatar(av, entry.name || "?", entry.avatar);
       const dot = document.createElement("span");
       dot.className = `online-dot${busy ? " busy" : ""}`;
       dot.title = busy ? "In a call" : "Available";
@@ -857,6 +878,7 @@
 
     const avatar = el("span", "avatar call-avatar", initials(name));
     avatar.style.setProperty("--hue", String(avatarHue(name)));
+    setAvatar(avatar, name, rec.peerAvatar);
 
     const meta = el("div", "call-meta");
     const nameEl = el("p", "call-name", name);
@@ -1130,14 +1152,15 @@
     showLoginError("");
   }
 
-  function showSignedIn({ userId, name, email, iceServers }) {
+  function showSignedIn({ userId, name, email, avatar, iceServers }) {
     state.userId = userId;
     state.name = name;
     state.email = email;
+    state.avatar = avatar || null;
     state.iceServers = iceServers || [];
     els.selfId.textContent = name || userId;
     els.selfEmail.textContent = email || "";
-    setAvatar(els.selfAvatar, name || userId);
+    setAvatar(els.selfAvatar, name || userId, state.avatar);
     updateGreeting();
     fillProfile();
     resetPasswordForm();
@@ -1155,6 +1178,7 @@
     state.token = null;
     state.userId = null;
     state.name = null;
+    state.avatar = null;
     state.email = null;
     localStorage.removeItem(AUTH_TOKEN_KEY);
     els.recordingsList.innerHTML = "";
@@ -1263,7 +1287,214 @@
   function fillProfile() {
     // Lets password managers tie the new password to this account.
     els.pwUsername.value = state.email || "";
+    els.avatarStatus.hidden = true;
+    paintAvatarChoice();
+    void loadAvatarGroups();
   }
+
+  // ----- Emoji profile picture -----
+
+  const avatarPicker = {
+    groups: null,
+    loading: null,
+    groupId: null,
+    saving: false,
+    autoScrolling: false,
+    autoScrollTimer: 0,
+  };
+
+  async function loadAvatarGroups() {
+    if (avatarPicker.groups) return;
+    if (!avatarPicker.loading) {
+      avatarPicker.loading = fetch("/api/profile/avatars")
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((data) => {
+          avatarPicker.groups = Array.isArray(data.groups) ? data.groups : [];
+        })
+        .catch((err) => {
+          console.warn("load avatars failed", err);
+          avatarPicker.loading = null;
+        });
+    }
+    await avatarPicker.loading;
+    renderAvatarPicker();
+  }
+
+  function renderAvatarPicker() {
+    const groups = avatarPicker.groups;
+    if (!groups || !groups.length || els.avatarGrid.childElementCount) {
+      paintAvatarChoice();
+      return;
+    }
+
+    for (const group of groups) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "avatar-tab";
+      tab.role = "tab";
+      tab.dataset.group = group.id;
+      tab.textContent = `${group.emojis[0]} ${group.label}`;
+      els.avatarTabs.append(tab);
+
+      // One scrolling list, a titled section per group.
+      const section = document.createElement("section");
+      section.className = "avatar-section";
+      section.dataset.section = group.id;
+      const title = document.createElement("p");
+      title.className = "avatar-section-title";
+      title.textContent = group.label;
+      const grid = document.createElement("div");
+      grid.className = "avatar-section-grid";
+      for (const emoji of group.emojis) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "avatar-option";
+        btn.role = "radio";
+        btn.dataset.emoji = emoji;
+        btn.textContent = emoji;
+        btn.setAttribute("aria-label", `Use ${emoji} as profile picture`);
+        grid.append(btn);
+      }
+      section.append(title, grid);
+      els.avatarGrid.append(section);
+    }
+
+    // Open at the group holding the current pick.
+    const own = groups.find((g) => g.emojis.includes(state.avatar));
+    avatarPicker.groupId = (own || groups[0]).id;
+    paintAvatarChoice();
+    scrollToAvatarGroup(avatarPicker.groupId, false);
+  }
+
+  function avatarSection(groupId) {
+    return els.avatarGrid.querySelector(`[data-section="${groupId}"]`);
+  }
+
+  /** Scrolls the emoji list (not the page) to a group's section. */
+  function scrollToAvatarGroup(groupId, smooth = true) {
+    const section = avatarSection(groupId);
+    if (!section) return;
+    avatarPicker.autoScrolling = smooth;
+    els.avatarGrid.scrollTo({ top: section.offsetTop, behavior: smooth ? "smooth" : "instant" });
+    if (smooth) {
+      clearTimeout(avatarPicker.autoScrollTimer);
+      avatarPicker.autoScrollTimer = setTimeout(() => {
+        avatarPicker.autoScrolling = false;
+      }, 700);
+    }
+    revealAvatarTab(groupId);
+  }
+
+  /** Keeps the active category chip visible in the horizontal tab strip. */
+  function revealAvatarTab(groupId) {
+    const tab = els.avatarTabs.querySelector(`[data-group="${groupId}"]`);
+    if (!tab) return;
+    const strip = els.avatarTabs;
+    const left = tab.offsetLeft - strip.offsetLeft;
+    if (left < strip.scrollLeft || left + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollTo({ left: Math.max(0, left - 16), behavior: "smooth" });
+    }
+  }
+
+  /** Reflects state.avatar in the preview, header, tabs and grid. */
+  function paintAvatarChoice() {
+    const label = state.name || state.userId || "?";
+    setAvatar(els.avatarPreview, label, state.avatar);
+    setAvatar(els.selfAvatar, label, state.avatar);
+    els.avatarResetBtn.hidden = !state.avatar;
+    els.avatarTabs.querySelectorAll("[data-group]").forEach((tab) => {
+      const on = tab.dataset.group === avatarPicker.groupId;
+      tab.classList.toggle("active", on);
+      tab.setAttribute("aria-selected", String(on));
+    });
+    els.avatarGrid.querySelectorAll("[data-emoji]").forEach((btn) => {
+      const on = btn.dataset.emoji === state.avatar;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+    });
+  }
+
+  async function saveAvatar(avatar) {
+    if (avatarPicker.saving || avatar === state.avatar) return;
+    const previous = state.avatar;
+    avatarPicker.saving = true;
+    state.avatar = avatar; // optimistic: feels instant, reverted on failure
+    paintAvatarChoice();
+    els.avatarStatus.hidden = true;
+    try {
+      const res = await fetch("/api/profile/avatar", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify({ avatar }),
+      });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save your profile picture.");
+    } catch (err) {
+      state.avatar = previous;
+      paintAvatarChoice();
+      els.avatarStatus.hidden = false;
+      els.avatarStatus.className = "form-status bad";
+      els.avatarStatus.textContent =
+        err instanceof TypeError ? "Network error. Try again." : err.message;
+    } finally {
+      avatarPicker.saving = false;
+    }
+  }
+
+  els.avatarTabs.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-group]");
+    if (!tab) return;
+    avatarPicker.groupId = tab.dataset.group;
+    paintAvatarChoice();
+    scrollToAvatarGroup(tab.dataset.group);
+  });
+
+  // Scroll-spy: the tab follows the section being looked at.
+  let avatarSpyFrame = 0;
+  els.avatarGrid.addEventListener(
+    "scroll",
+    () => {
+      if (avatarSpyFrame) return;
+      avatarSpyFrame = requestAnimationFrame(() => {
+        avatarSpyFrame = 0;
+        if (avatarPicker.autoScrolling) return;
+        const top = els.avatarGrid.scrollTop + 12;
+        let current = null;
+        for (const section of els.avatarGrid.querySelectorAll("[data-section]")) {
+          if (section.offsetTop <= top) current = section.dataset.section;
+        }
+        // At the very bottom, the last (short) section is the one in view.
+        const grid = els.avatarGrid;
+        if (grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 2) {
+          const all = grid.querySelectorAll("[data-section]");
+          current = all[all.length - 1]?.dataset.section ?? current;
+        }
+        if (current && current !== avatarPicker.groupId) {
+          avatarPicker.groupId = current;
+          paintAvatarChoice();
+          revealAvatarTab(current);
+        }
+      });
+    },
+    { passive: true },
+  );
+  els.avatarGrid.addEventListener("scrollend", () => {
+    avatarPicker.autoScrolling = false;
+  });
+
+  els.avatarGrid.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-emoji]");
+    if (btn) void saveAvatar(btn.dataset.emoji);
+  });
+
+  els.avatarResetBtn.addEventListener("click", () => void saveAvatar(null));
 
   function setPasswordStatus(message, kind) {
     els.passwordStatus.hidden = !message;
@@ -1405,8 +1636,8 @@
     }
   });
 
-  socket.on("user:registered", ({ userId, name, email, iceServers }) => {
-    showSignedIn({ userId, name, email, iceServers });
+  socket.on("user:registered", ({ userId, name, email, avatar, iceServers }) => {
+    showSignedIn({ userId, name, email, avatar, iceServers });
   });
 
   els.refreshRecordingsBtn?.addEventListener("click", () => {
@@ -1467,9 +1698,10 @@
     void placeCall(to, to);
   });
 
-  socket.on("call:ringing", ({ callId, to }) => {
+  socket.on("call:ringing", ({ callId, to, toAvatar }) => {
     state.callId = callId;
     state.peerId = to;
+    state.peerAvatar = toAvatar || null;
     state.role = "caller";
     showOutgoing(to);
     setCallStatus("Ringing…", "warn");
@@ -1497,9 +1729,10 @@
   // Incoming call
   // ---------------------------------------------------------------------------
 
-  socket.on("call:incoming", ({ callId, from }) => {
+  socket.on("call:incoming", ({ callId, from, fromAvatar }) => {
     state.callId = callId;
     state.peerId = from;
+    state.peerAvatar = fromAvatar || null;
     state.role = "callee";
     showIncoming(from);
   });

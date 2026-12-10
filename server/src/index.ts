@@ -7,6 +7,7 @@ import { config, SERVER_ROOT } from "./config.js";
 import { closeDatabase, connectDatabase } from "./db.js";
 import { authRouter } from "./routes/auth.js";
 import { createCallsRouter } from "./routes/calls.js";
+import { createProfileRouter } from "./routes/profile.js";
 import { createRecordingsRouter } from "./routes/recordings.js";
 import { ensureAuthCollections } from "./services/authService.js";
 import { ensureCallCollections } from "./services/callRecords.js";
@@ -57,6 +58,7 @@ app.get("/health", (_req, res) => {
 
 app.use("/api/auth", authRouter);
 app.use("/api/calls", createCallsRouter(storage));
+app.use("/api/profile", createProfileRouter(callManager));
 
 // Recordings are private: listed only to call participants, played through
 // signed expiring URLs. Never serve config.recordingsDir statically.
