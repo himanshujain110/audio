@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { getUserByToken, type PublicUser } from "../services/authService.js";
 
-export type AuthedRequest = Request & { user?: PublicUser };
+export type AuthedRequest = Request & { user?: PublicUser; sessionToken?: string };
 
 function bearerToken(req: Request): string | null {
   const header = req.get("authorization") ?? "";
@@ -27,6 +27,7 @@ export async function requireAuth(
       return;
     }
     req.user = user;
+    req.sessionToken = token;
     next();
   } catch (err) {
     console.error("[api] session lookup failed", err);

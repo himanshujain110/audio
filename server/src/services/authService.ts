@@ -20,6 +20,7 @@ interface UserDoc {
   email: string;
   passwordHash: string;
   createdAt: Date;
+  passwordChangedAt?: Date;
 }
 
 interface SessionDoc {
@@ -229,6 +230,44 @@ export async function getUserByToken(token: string): Promise<PublicUser | null> 
   const user = await usersCollection().findOne({ _id: session.userId });
   if (!user) return null;
   return toPublic(user);
+}
+
+/**
+ * Changes a signed-in user's password after checking the current one.
+ * Every other session of the user is signed out; the one making the
+ * change stays signed in.
+ */
+export async function changePassword(
+  userId: string,
+  currentToken: string,
+  input: { currentPassword?: unknown; newPassword?: unknown },
+): Promise<{ signedOutSessions: number }> {
+  const currentPassword = requireString(input.currentPassword) ?? "";
+  if (!currentPassword) throw new AuthError("Enter your current password", 400);
+  const newPassword = requirePassword(input.newPassword);
+  if (newPassword === currentPassword) {
+    throw new AuthError("New password must be different from the current one", 400);
+  }
+
+  const _id = new ObjectId(userId);
+  const user = await usersCollection().findOne({ _id });
+  if (!user) throw new AuthError("Session expired. Sign in again.", 401);
+  if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+    // 403, not 401: the session is fine, so the client must not sign out.
+    throw new AuthError("Current password is incorrect", 403);
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  await usersCollection().updateOne(
+    { _id, passwordHash: user.passwordHash },
+    { $set: { passwordHash, passwordChangedAt: new Date() } },
+  );
+  const removed = await sessionsCollection().deleteMany({
+    userId: _id,
+    token: { $ne: currentToken },
+  });
+  console.log(`[auth] password changed for ${user.email}`);
+  return { signedOutSessions: removed.deletedCount };
 }
 
 export async function deleteSession(token: string): Promise<void> {

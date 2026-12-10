@@ -17,7 +17,7 @@
     selfId: document.getElementById("selfId"),
     selfEmail: document.getElementById("selfEmail"),
     selfAvatar: document.getElementById("selfAvatar"),
-    logoutBtn: document.getElementById("logoutBtn"),
+    greetLabel: document.getElementById("greetLabel"),
     dialer: document.getElementById("dialer"),
     callForm: document.getElementById("callForm"),
     targetInput: document.getElementById("targetInput"),
@@ -44,6 +44,18 @@
     recordingsCount: document.getElementById("recordingsCount"),
     recordingsEmptyText: document.getElementById("recordingsEmptyText"),
     recordsFilters: document.getElementById("recordsFilters"),
+    profileChip: document.getElementById("profileChip"),
+    themeModeControl: document.getElementById("themeModeControl"),
+    accentControl: document.getElementById("accentControl"),
+    passwordForm: document.getElementById("passwordForm"),
+    pwUsername: document.getElementById("pwUsername"),
+    currentPasswordInput: document.getElementById("currentPasswordInput"),
+    newPasswordInput: document.getElementById("newPasswordInput"),
+    confirmPasswordInput: document.getElementById("confirmPasswordInput"),
+    showPasswordsToggle: document.getElementById("showPasswordsToggle"),
+    passwordSubmit: document.getElementById("passwordSubmit"),
+    passwordStatus: document.getElementById("passwordStatus"),
+    profileLogoutBtn: document.getElementById("profileLogoutBtn"),
     onlineCount: document.getElementById("onlineCount"),
     onlineEmpty: document.getElementById("onlineEmpty"),
     onlineList: document.getElementById("onlineList"),
@@ -64,7 +76,15 @@
     if (el) el.textContent = initials(name);
   }
 
+  function updateGreeting() {
+    if (!els.greetLabel) return;
+    const h = new Date().getHours();
+    els.greetLabel.textContent =
+      h < 5 ? "Good night," : h < 12 ? "Good morning," : h < 17 ? "Good afternoon," : "Good evening,";
+  }
+
   function tickClock() {
+    updateGreeting();
     if (!els.clockLabel) return;
     const d = new Date();
     els.clockLabel.textContent = d.toLocaleTimeString([], {
@@ -1119,6 +1139,9 @@
     els.selfId.textContent = name || userId;
     els.selfEmail.textContent = email || "";
     setAvatar(els.selfAvatar, name || userId);
+    updateGreeting();
+    fillProfile();
+    resetPasswordForm();
     els.loginPanel.hidden = true;
     els.mainPanel.hidden = false;
     els.authSubmit.disabled = false;
@@ -1142,16 +1165,212 @@
     els.mainPanel.hidden = true;
     els.loginPanel.hidden = false;
     els.passwordInput.value = "";
+    resetPasswordForm();
     setAuthMode("login");
   }
+
+  // ---------------------------------------------------------------------------
+  // Profile: theme + password
+  // ---------------------------------------------------------------------------
+
+  const THEME_MODE_KEY = "audioThemeMode";
+  const ACCENT_KEY = "audioAccent";
+  const THEME_MODES = ["system", "light", "dark"];
+  const ACCENTS = ["teal", "blue", "violet", "rose", "amber", "green"];
+  const prefersLight = window.matchMedia("(prefers-color-scheme: light)");
+
+  function readStored(key, allowed, fallback) {
+    try {
+      const value = localStorage.getItem(key);
+      return allowed.includes(value) ? value : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  const theme = {
+    mode: readStored(THEME_MODE_KEY, THEME_MODES, "system"),
+    accent: readStored(ACCENT_KEY, ACCENTS, "teal"),
+  };
+
+  function applyTheme() {
+    const root = document.documentElement;
+    const light = theme.mode === "light" || (theme.mode === "system" && prefersLight.matches);
+    root.dataset.theme = light ? "light" : "dark";
+    if (theme.accent === "teal") delete root.dataset.accent;
+    else root.dataset.accent = theme.accent;
+
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.content = getComputedStyle(root).getPropertyValue("--surface").trim() || "#0c1218";
+    }
+
+    els.themeModeControl?.querySelectorAll("[data-mode]").forEach((btn) => {
+      const on = btn.dataset.mode === theme.mode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+      btn.tabIndex = on ? 0 : -1;
+    });
+    els.accentControl?.querySelectorAll("[data-accent]").forEach((btn) => {
+      const on = btn.dataset.accent === theme.accent;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+      btn.tabIndex = on ? 0 : -1;
+    });
+  }
+
+  function setTheme(patch) {
+    Object.assign(theme, patch);
+    try {
+      localStorage.setItem(THEME_MODE_KEY, theme.mode);
+      localStorage.setItem(ACCENT_KEY, theme.accent);
+    } catch {
+      /* storage blocked: the choice lasts for this visit only */
+    }
+    applyTheme();
+  }
+
+  /** Arrow keys move between options of a radiogroup, as for native radios. */
+  function radioKeys(group, attr, onPick) {
+    group?.addEventListener("keydown", (event) => {
+      const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+      if (!keys.includes(event.key)) return;
+      const items = [...group.querySelectorAll(`[${attr}]`)];
+      const i = items.indexOf(document.activeElement);
+      if (i < 0) return;
+      event.preventDefault();
+      const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+      const next = items[(i + step + items.length) % items.length];
+      next.focus();
+      onPick(next);
+    });
+  }
+
+  els.themeModeControl?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-mode]");
+    if (btn) setTheme({ mode: btn.dataset.mode });
+  });
+  els.accentControl?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-accent]");
+    if (btn) setTheme({ accent: btn.dataset.accent });
+  });
+  radioKeys(els.themeModeControl, "data-mode", (btn) => setTheme({ mode: btn.dataset.mode }));
+  radioKeys(els.accentControl, "data-accent", (btn) => setTheme({ accent: btn.dataset.accent }));
+  prefersLight.addEventListener?.("change", () => {
+    if (theme.mode === "system") applyTheme();
+  });
+  applyTheme();
+
+  function fillProfile() {
+    // Lets password managers tie the new password to this account.
+    els.pwUsername.value = state.email || "";
+  }
+
+  function setPasswordStatus(message, kind) {
+    els.passwordStatus.hidden = !message;
+    els.passwordStatus.textContent = message || "";
+    els.passwordStatus.className = `form-status${kind ? ` ${kind}` : ""}`;
+  }
+
+  function resetPasswordForm() {
+    els.passwordForm.reset();
+    setPasswordStatus("");
+    els.passwordSubmit.disabled = false;
+    setPasswordVisibility(false);
+  }
+
+  function setPasswordVisibility(visible) {
+    els.showPasswordsToggle.checked = visible;
+    for (const input of [
+      els.currentPasswordInput,
+      els.newPasswordInput,
+      els.confirmPasswordInput,
+    ]) {
+      input.type = visible ? "text" : "password";
+    }
+  }
+
+  els.showPasswordsToggle.addEventListener("change", () => {
+    setPasswordVisibility(els.showPasswordsToggle.checked);
+  });
+
+  els.passwordForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const currentPassword = els.currentPasswordInput.value;
+    const newPassword = els.newPasswordInput.value;
+    const confirm = els.confirmPasswordInput.value;
+
+    if (!currentPassword) {
+      setPasswordStatus("Enter your current password.", "bad");
+      els.currentPasswordInput.focus();
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordStatus("New password must be at least 6 characters.", "bad");
+      els.newPasswordInput.focus();
+      return;
+    }
+    if (newPassword !== confirm) {
+      setPasswordStatus("New passwords don't match.", "bad");
+      els.confirmPasswordInput.focus();
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordStatus("Choose a password different from the current one.", "bad");
+      els.newPasswordInput.focus();
+      return;
+    }
+
+    els.passwordSubmit.disabled = true;
+    setPasswordStatus("Updating…", "");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPasswordStatus(data.error || "Could not change password.", "bad");
+        if (res.status === 403) {
+          els.currentPasswordInput.select();
+          els.currentPasswordInput.focus();
+        }
+        return;
+      }
+      els.passwordForm.reset();
+      setPasswordVisibility(false);
+      const others = Number(data.signedOutSessions) || 0;
+      setPasswordStatus(
+        others > 0
+          ? `Password updated. Signed out ${others} other session${others === 1 ? "" : "s"}.`
+          : "Password updated.",
+        "ok",
+      );
+    } catch (err) {
+      console.warn("change password failed", err);
+      setPasswordStatus("Network error. Try again.", "bad");
+    } finally {
+      els.passwordSubmit.disabled = false;
+    }
+  });
+
+  els.profileLogoutBtn.addEventListener("click", () => logout());
+
+  // The greeting card in the header opens Profile (Log out lives there).
+  els.profileChip.addEventListener("click", () => switchTab("profile"));
 
   els.authSwitch.addEventListener("click", () => {
     setAuthMode(state.authMode === "login" ? "register" : "login");
   });
 
-  els.logoutBtn.addEventListener("click", () => {
-    logout();
-  });
 
   els.loginForm.addEventListener("submit", async (e) => {
     e.preventDefault();

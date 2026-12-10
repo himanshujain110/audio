@@ -2,9 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#0c1218" />
-    <title>Audio Call</title>
+    <title>Vaani &middot; Voice calls</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -12,6 +12,21 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/style.css" />
+    <script>
+      // Apply the saved theme before first paint, so it never flashes.
+      (function () {
+        try {
+          var mode = localStorage.getItem("audioThemeMode") || "system";
+          var accent = localStorage.getItem("audioAccent") || "teal";
+          var light =
+            mode === "light" ||
+            (mode === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+          var root = document.documentElement;
+          root.dataset.theme = light ? "light" : "dark";
+          if (accent !== "teal") root.dataset.accent = accent;
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div class="stage">
@@ -25,8 +40,8 @@
         <!-- Login -->
         <section id="loginPanel" class="screen login-screen">
           <div class="login-hero">
-            <div class="logo-mark" aria-hidden="true"></div>
-            <h1>Audio Call</h1>
+            <h1 class="app-name">Vaani</h1>
+            <p class="app-tagline">Voice calls that feel close</p>
             <p id="authHint" class="hint">Sign in with your email and password.</p>
           </div>
           <form id="loginForm" class="login-form">
@@ -68,22 +83,37 @@
             </button>
             <p id="loginError" class="error" hidden></p>
           </form>
+          <footer class="brand-footer brand-footer-login">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </section>
 
         <!-- Main app (after login) -->
         <section id="mainPanel" class="screen app-screen" hidden>
           <div class="app-top">
-            <div class="profile-chip">
-              <span id="selfAvatar" class="avatar self-avatar">?</span>
-              <div class="profile-text">
-                <p class="chip-label">Signed in</p>
-                <p class="chip-name" id="selfId">—</p>
-                <p class="chip-email" id="selfEmail"></p>
-              </div>
-              <button id="logoutBtn" type="button" class="btn ghost compact logout-btn">
-                Log out
-              </button>
-            </div>
+            <button type="button" class="hello-card" id="profileChip" aria-label="Open your profile">
+              <span class="hello-avatar">
+                <span id="selfAvatar" class="avatar self-avatar">?</span>
+                <span class="hello-online" aria-hidden="true"></span>
+              </span>
+              <span class="hello-text">
+                <span id="greetLabel" class="hello-greet">Welcome back</span>
+                <span class="hello-name" id="selfId"></span>
+                <span class="hello-email" id="selfEmail"></span>
+              </span>
+              <span class="hello-chevron" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="m9.5 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </button>
           </div>
 
           <div class="tab-panels">
@@ -177,6 +207,131 @@
                 <div id="recordingsList" class="recordings" aria-live="polite"></div>
               </div>
             </div>
+
+            <!-- Profile -->
+            <div id="tabProfile" class="tab-panel" data-tab="profile" hidden>
+              <div class="section-head">
+                <h2>Profile</h2>
+              </div>
+
+
+              <section class="settings-group" aria-labelledby="appearanceTitle">
+                <h3 id="appearanceTitle" class="settings-title">Appearance</h3>
+                <div class="settings-card">
+                  <p class="settings-label" id="modeLabel">Mode</p>
+                  <div
+                    id="themeModeControl"
+                    class="segmented"
+                    role="radiogroup"
+                    aria-labelledby="modeLabel"
+                  >
+                    <button type="button" class="seg-btn" role="radio" data-mode="system">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3.5" y="4.5" width="17" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+                        <path d="M9 20h6M12 16.5V20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                      </svg>
+                      System
+                    </button>
+                    <button type="button" class="seg-btn" role="radio" data-mode="light">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8" />
+                        <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                      </svg>
+                      Light
+                    </button>
+                    <button type="button" class="seg-btn" role="radio" data-mode="dark">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+                      </svg>
+                      Dark
+                    </button>
+                  </div>
+
+                  <p class="settings-label" id="accentLabel">Accent colour</p>
+                  <div
+                    id="accentControl"
+                    class="swatches"
+                    role="radiogroup"
+                    aria-labelledby="accentLabel"
+                  >
+                    <button type="button" class="swatch" role="radio" data-accent="teal" style="--sw: #2ec4b6" aria-label="Teal" title="Teal"></button>
+                    <button type="button" class="swatch" role="radio" data-accent="blue" style="--sw: #4d94ff" aria-label="Blue" title="Blue"></button>
+                    <button type="button" class="swatch" role="radio" data-accent="violet" style="--sw: #9d7cff" aria-label="Violet" title="Violet"></button>
+                    <button type="button" class="swatch" role="radio" data-accent="rose" style="--sw: #fb6088" aria-label="Rose" title="Rose"></button>
+                    <button type="button" class="swatch" role="radio" data-accent="amber" style="--sw: #f5aa32" aria-label="Amber" title="Amber"></button>
+                    <button type="button" class="swatch" role="radio" data-accent="green" style="--sw: #4ac878" aria-label="Green" title="Green"></button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="settings-group" aria-labelledby="securityTitle">
+                <h3 id="securityTitle" class="settings-title">Change password</h3>
+                <form id="passwordForm" class="settings-card password-form" novalidate>
+                  <input
+                    id="pwUsername"
+                    type="email"
+                    autocomplete="username"
+                    hidden
+                    tabindex="-1"
+                    aria-hidden="true"
+                  />
+                  <label class="field">
+                    <span>Current password</span>
+                    <input
+                      id="currentPasswordInput"
+                      type="password"
+                      maxlength="128"
+                      autocomplete="current-password"
+                      required
+                    />
+                  </label>
+                  <label class="field">
+                    <span>New password</span>
+                    <input
+                      id="newPasswordInput"
+                      type="password"
+                      maxlength="128"
+                      autocomplete="new-password"
+                      placeholder="At least 6 characters"
+                      required
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Confirm new password</span>
+                    <input
+                      id="confirmPasswordInput"
+                      type="password"
+                      maxlength="128"
+                      autocomplete="new-password"
+                      required
+                    />
+                  </label>
+                  <label class="show-toggle">
+                    <input id="showPasswordsToggle" type="checkbox" />
+                    Show passwords
+                  </label>
+                  <button id="passwordSubmit" type="submit" class="btn primary block">
+                    Update password
+                  </button>
+                  <p id="passwordStatus" class="form-status" aria-live="polite" hidden></p>
+                </form>
+              </section>
+
+              <button id="profileLogoutBtn" type="button" class="btn block logout-block">
+                Log out
+              </button>
+              <footer class="brand-footer brand-footer-profile">
+                <p class="brand-about"><span class="brand-about-name">Vaani</span> &middot; Voice calls that feel close</p>
+                <div class="brand-ring">
+                  <div class="sponsor-plate brand-plate">
+                    <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+                  </div>
+                </div>
+                <p class="brand-caption">
+                  <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+                </p>
+              </footer>
+            </div>
           </div>
 
           <nav class="tab-bar" aria-label="Main">
@@ -223,6 +378,19 @@
                 />
               </svg>
               Records
+            </button>
+            <button type="button" class="tab-btn" data-tab-btn="profile">
+              <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8" />
+                <path
+                  d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+              Profile
             </button>
           </nav>
         </section>
