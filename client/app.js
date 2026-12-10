@@ -49,7 +49,6 @@
     accentControl: document.getElementById("accentControl"),
     passwordForm: document.getElementById("passwordForm"),
     pwUsername: document.getElementById("pwUsername"),
-    currentPasswordInput: document.getElementById("currentPasswordInput"),
     newPasswordInput: document.getElementById("newPasswordInput"),
     confirmPasswordInput: document.getElementById("confirmPasswordInput"),
     showPasswordsToggle: document.getElementById("showPasswordsToggle"),
@@ -1282,7 +1281,6 @@
   function setPasswordVisibility(visible) {
     els.showPasswordsToggle.checked = visible;
     for (const input of [
-      els.currentPasswordInput,
       els.newPasswordInput,
       els.confirmPasswordInput,
     ]) {
@@ -1296,15 +1294,9 @@
 
   els.passwordForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const currentPassword = els.currentPasswordInput.value;
     const newPassword = els.newPasswordInput.value;
     const confirm = els.confirmPasswordInput.value;
 
-    if (!currentPassword) {
-      setPasswordStatus("Enter your current password.", "bad");
-      els.currentPasswordInput.focus();
-      return;
-    }
     if (newPassword.length < 6) {
       setPasswordStatus("New password must be at least 6 characters.", "bad");
       els.newPasswordInput.focus();
@@ -1313,11 +1305,6 @@
     if (newPassword !== confirm) {
       setPasswordStatus("New passwords don't match.", "bad");
       els.confirmPasswordInput.focus();
-      return;
-    }
-    if (newPassword === currentPassword) {
-      setPasswordStatus("Choose a password different from the current one.", "bad");
-      els.newPasswordInput.focus();
       return;
     }
 
@@ -1330,7 +1317,7 @@
           "Content-Type": "application/json",
           Authorization: `Bearer ${state.token}`,
         },
-        body: JSON.stringify({ currentPassword, newPassword }),
+        body: JSON.stringify({ newPassword }),
       });
       if (res.status === 401) {
         handleSessionExpired();
@@ -1339,10 +1326,7 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setPasswordStatus(data.error || "Could not change password.", "bad");
-        if (res.status === 403) {
-          els.currentPasswordInput.select();
-          els.currentPasswordInput.focus();
-        }
+        els.newPasswordInput.focus();
         return;
       }
       els.passwordForm.reset();

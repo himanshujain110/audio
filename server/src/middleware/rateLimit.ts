@@ -53,14 +53,13 @@ export const loginPerIpLimiter = rateLimit({
 });
 
 /**
- * Wrong current passwords per signed-in user: a stolen session token must
- * not become a way to guess the password. Runs after requireAuth.
+ * Password changes per signed-in user (each runs scrypt twice). Counts every
+ * attempt, successful or not. Runs after requireAuth.
  */
 export const changePasswordLimiter = rateLimit({
   ...common,
   windowMs: 15 * MINUTE,
   limit: 5,
-  skipSuccessfulRequests: true,
   keyGenerator: (req: Request) => {
     const id = (req as Request & { user?: { id: string } }).user?.id;
     return id ? `user:${id}` : `ip:${clientIp(req)}`;
