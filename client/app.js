@@ -39,6 +39,17 @@
     inCallAvatar: document.getElementById("inCallAvatar"),
     callTimer: document.getElementById("callTimer"),
     muteBtn: document.getElementById("muteBtn"),
+    micWarning: document.getElementById("micWarning"),
+    micWarningText: document.getElementById("micWarningText"),
+    micWarningAction: document.getElementById("micWarningAction"),
+    micBlockedBar: document.getElementById("micBlockedBar"),
+    micHelp: document.getElementById("micHelp"),
+    micHelpText: document.getElementById("micHelpText"),
+    micHelpSteps: document.getElementById("micHelpSteps"),
+    micHelpRetry: document.getElementById("micHelpRetry"),
+    micHelpClose: document.getElementById("micHelpClose"),
+    toast: document.getElementById("toast"),
+    tabDial: document.getElementById("tabDial"),
     endBtn: document.getElementById("endBtn"),
     incomingBanner: document.getElementById("incomingBanner"),
     incomingFrom: document.getElementById("incomingFrom"),
@@ -244,7 +255,40 @@
   function setCallStatus(text, kind = "") {
     els.callStatus.textContent = text || "";
     els.callStatus.className = `status-line${kind ? ` ${kind}` : ""}`;
+    // The status line lives on Dial. Anywhere else, say it in a toast,
+    // except steps the call screens already show.
+    if (text && !QUIET_STATUS.test(text) && !dialStatusVisible()) showToast(text, kind);
   }
+
+  const QUIET_STATUS = /^(Ready to call|Checking microphone\u2026|Ringing\u2026|Calling .*\u2026)$/;
+
+  function dialStatusVisible() {
+    const overlayOpen =
+      !els.outgoingPanel.hidden || !els.inCallPanel.hidden || !els.incomingBanner.hidden;
+    return !els.mainPanel.hidden && !els.tabDial.hidden && !overlayOpen;
+  }
+
+  let toastTimer = 0;
+
+  function showToast(text, kind = "") {
+    const toast = els.toast;
+    toast.textContent = text;
+    toast.className = `toast${kind ? ` ${kind}` : ""}`;
+    toast.hidden = false;
+    requestAnimationFrame(() => toast.classList.add("show"));
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, kind === "bad" ? 6000 : 4000);
+  }
+
+  function hideToast() {
+    els.toast.classList.remove("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      els.toast.hidden = true;
+    }, 250);
+  }
+
+  els.toast.addEventListener("click", hideToast);
 
   function showLoginError(message) {
     els.loginError.hidden = !message;
@@ -284,6 +328,7 @@
         track.enabled = !muted;
       }
     }
+    updateMicWarning();
   }
 
   // The tab title says who is calling, so a ringing Vaani call is
@@ -325,10 +370,12 @@
     setAvatar(els.inCallAvatar, peerId, state.peerAvatar);
     setMuted(false);
     startTimer();
+    startMicMonitor();
   }
 
   function resetCallUi(statusText = "", kind = "") {
     setCallTitle("");
+    stopMicMonitor();
     stopRingtone();
     stopTimer();
     hideIncoming();
@@ -395,6 +442,232 @@
     }
     return err?.message || "Microphone access failed";
   }
+
+  // ---------------------------------------------------------------------------
+  // Microphone: help when it is off, warnings while it is not being heard
+  // ---------------------------------------------------------------------------
+
+  /** Plain steps for the problem behind a getUserMedia failure. */
+  function micHelpFor(err) {
+    const name = err?.name || "";
+    if (!window.isSecureContext || name === "SecurityError") {
+      return {
+        text: "Your browser only allows the microphone on a secure page.",
+        steps: ["Open Vaani over https:// (or http://localhost on this computer).", "Then start the call again."],
+      };
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return {
+        text: "We couldn't find a microphone on this device.",
+        steps: ["Plug in a headset or microphone.", "Tap Try again."],
+      };
+    }
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return {
+        text: "Another app is using your microphone.",
+        steps: ["Close other call or recording apps (Zoom, Meet, WhatsApp…).", "Tap Try again."],
+      };
+    }
+    return {
+      text: "Vaani can't use your microphone, so the other person won't hear your voice.",
+      steps: [
+        "Tap the lock (or ⓘ) icon next to the web address.",
+        "Set Microphone to Allow.",
+        "Reload the page, or tap Try again.",
+      ],
+    };
+  }
+
+  function showMicHelp(err) {
+    const help = micHelpFor(err);
+    els.micHelpText.textContent = help.text;
+    els.micHelpSteps.innerHTML = "";
+    for (const step of help.steps) {
+      const li = document.createElement("li");
+      li.textContent = step;
+      els.micHelpSteps.append(li);
+    }
+    hideToast(); // the sheet says it in full
+    els.micHelp.hidden = false;
+    els.micHelpRetry.focus();
+  }
+
+  function hideMicHelp() {
+    els.micHelp.hidden = true;
+  }
+
+  els.micHelpClose.addEventListener("click", hideMicHelp);
+  els.micHelp.addEventListener("click", (event) => {
+    if (event.target === els.micHelp) hideMicHelp();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.micHelp.hidden) hideMicHelp();
+  });
+
+  // A tap, so Safari lets us ask again.
+  els.micHelpRetry.addEventListener("click", async () => {
+    els.micHelpRetry.disabled = true;
+    try {
+      const stream = await acquireMicrophone();
+      // Only a check unless a call is using it.
+      if (!state.callId) stopLocalStream();
+      else if (stream) await useNewMicStream(stream);
+      hideMicHelp();
+      els.micBlockedBar.hidden = true;
+      showToast("Microphone is on. You're good to talk.", "ok");
+    } catch (err) {
+      showMicHelp(err);
+    } finally {
+      els.micHelpRetry.disabled = false;
+    }
+  });
+
+  els.micBlockedBar.addEventListener("click", () =>
+    showMicHelp({ name: "NotAllowedError" }),
+  );
+
+  // Warn up front when the browser has blocked the mic for this site.
+  navigator.permissions
+    ?.query({ name: "microphone" })
+    .then((status) => {
+      const update = () => {
+        els.micBlockedBar.hidden = status.state !== "denied";
+      };
+      update();
+      status.onchange = update;
+    })
+    .catch(() => {
+      /* not supported (e.g. some Firefox versions): the call-time help covers it */
+    });
+
+  /** Puts a fresh microphone track into the live call. */
+  async function useNewMicStream(stream) {
+    const track = stream.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !state.muted;
+    const sender = state.pc
+      ?.getSenders()
+      .find((s) => s.track === null || s.track?.kind === "audio");
+    if (sender) await sender.replaceTrack(track);
+    startMicMonitor();
+  }
+
+  const micMon = {
+    track: null,
+    source: null,
+    analyser: null,
+    timer: 0,
+    silentTicks: 0,
+    silent: false,
+  };
+
+  /** Watches the mic during a call: device mute, unplugged, or pure silence. */
+  function startMicMonitor() {
+    stopMicMonitor();
+    const track = state.localStream?.getAudioTracks()[0] || null;
+    micMon.track = track;
+    if (track) {
+      track.addEventListener("mute", updateMicWarning);
+      track.addEventListener("unmute", updateMicWarning);
+      track.addEventListener("ended", updateMicWarning);
+      try {
+        ensureAudioCtx();
+        micMon.source = audioCtx.createMediaStreamSource(new MediaStream([track]));
+        micMon.analyser = audioCtx.createAnalyser();
+        micMon.analyser.fftSize = 1024;
+        micMon.source.connect(micMon.analyser);
+        const buf = new Float32Array(micMon.analyser.fftSize);
+        micMon.timer = setInterval(() => {
+          // A real, working mic always has some noise; exact zeros mean the
+          // device (or OS) is sending nothing at all.
+          const measurable =
+            audioCtx.state === "running" && !state.muted && track.enabled && !track.muted;
+          let peak = 1;
+          if (measurable) {
+            micMon.analyser.getFloatTimeDomainData(buf);
+            peak = 0;
+            for (let i = 0; i < buf.length; i += 1) peak = Math.max(peak, Math.abs(buf[i]));
+          }
+          micMon.silentTicks = measurable && peak < 1e-5 ? micMon.silentTicks + 1 : 0;
+          const silent = micMon.silentTicks >= 12; // ~6 seconds
+          if (silent !== micMon.silent) {
+            micMon.silent = silent;
+            updateMicWarning();
+          }
+        }, 500);
+      } catch (err) {
+        console.warn("mic level monitor unavailable", err);
+      }
+    }
+    updateMicWarning();
+  }
+
+  function stopMicMonitor() {
+    clearInterval(micMon.timer);
+    const track = micMon.track;
+    if (track) {
+      track.removeEventListener("mute", updateMicWarning);
+      track.removeEventListener("unmute", updateMicWarning);
+      track.removeEventListener("ended", updateMicWarning);
+    }
+    try {
+      micMon.source?.disconnect();
+    } catch {
+      /* already gone */
+    }
+    Object.assign(micMon, {
+      track: null,
+      source: null,
+      analyser: null,
+      timer: 0,
+      silentTicks: 0,
+      silent: false,
+    });
+    if (els.micWarning) els.micWarning.hidden = true;
+  }
+
+  /** The in-call banner: says plainly when the other person can't hear you. */
+  function updateMicWarning() {
+    if (!els.micWarning) return;
+    if (els.inCallPanel.hidden) {
+      els.micWarning.hidden = true;
+      return;
+    }
+    const track = micMon.track;
+    let text = "";
+    let action = "";
+    if (!track || track.readyState === "ended") {
+      text = "Your microphone disconnected. They can't hear you.";
+      action = "Reconnect";
+    } else if (state.muted) {
+      text = "You're muted. They can't hear you.";
+      action = "Unmute";
+    } else if (track.muted) {
+      text = "Your device has muted the microphone. Unmute it to be heard.";
+    } else if (micMon.silent) {
+      text = "No sound from your microphone. Check it isn't muted or switched off.";
+    }
+    els.micWarning.hidden = !text;
+    els.micWarningText.textContent = text;
+    els.micWarningAction.hidden = !action;
+    els.micWarningAction.textContent = action;
+    els.micWarningAction.dataset.action = action;
+  }
+
+  els.micWarningAction.addEventListener("click", async () => {
+    const action = els.micWarningAction.dataset.action;
+    if (action === "Unmute") {
+      setMuted(false);
+      return;
+    }
+    if (action === "Reconnect") {
+      try {
+        await useNewMicStream(await acquireMicrophone());
+      } catch (err) {
+        showMicHelp(err);
+      }
+    }
+  });
 
   /**
    * Must run from a click/tap on Safari/macOS. Socket callbacks are not a gesture.
@@ -500,7 +773,7 @@
         callBtn.textContent = "Call";
         callBtn.addEventListener("click", () => {
           // Dial by id: the online list carries no emails, and names can repeat.
-          switchTab("dial");
+          // Stay on Contacts: the call screen covers it, and it is still here after.
           void placeCall(userId, entry.name || "contact");
         });
         li.append(callBtn);
@@ -919,7 +1192,6 @@
       backBtn.innerHTML = ICONS.phone;
       backBtn.disabled = Boolean(state.callId);
       backBtn.addEventListener("click", () => {
-        switchTab("dial");
         void placeCall(rec.peerId, rec.peerName || "contact");
       });
       side.append(backBtn);
@@ -1007,6 +1279,7 @@
     } catch (err) {
       console.error("getUserMedia failed", err);
       hangupAndReset(micErrorMessage(err), "bad");
+      showMicHelp(err);
       return;
     }
 
@@ -1727,6 +2000,7 @@
       console.error("getUserMedia failed", err);
       els.callBtn.disabled = false;
       setCallStatus(micErrorMessage(err), "bad");
+      showMicHelp(err);
       return;
     }
     setCallStatus(`Calling ${label}…`);
@@ -1792,6 +2066,7 @@
       els.pickupBtn.disabled = false;
       socket.emit("call:reject", { callId });
       endLocalCall(micErrorMessage(err), "bad");
+      showMicHelp(err);
       return;
     }
     if (!isActiveCall(callId)) {
