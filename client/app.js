@@ -500,30 +500,44 @@
   }
 
   function formatDuration(rec) {
-    if (!rec.endedAt || !rec.startedAt) return "";
-    return formatTimer(Math.max(0, rec.endedAt - rec.startedAt));
+    const from = rec.answeredAt;
+    if (!rec.endedAt || !from) return "";
+    return formatTimer(Math.max(0, rec.endedAt - from));
+  }
+
+  async function fetchCallHistory() {
+    const res = await fetch("/api/calls", {
+      headers: { Authorization: `Bearer ${state.token}` },
+      cache: "no-store",
+    });
+    if (res.status === 401) {
+      const err = new Error("Session expired");
+      err.sessionExpired = true;
+      throw err;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    return data.calls || [];
+  }
+
+  function handleSessionExpired() {
+    // Session expired or was revoked: drop the dead token and re-auth.
+    logout();
+    showLoginError("Session expired. Sign in again.");
   }
 
   async function loadRecordings() {
     if (!els.recordingsList || !state.token) return;
     try {
-      const res = await fetch("/api/recordings", {
-        headers: { Authorization: `Bearer ${state.token}` },
-        cache: "no-store",
-      });
-      if (res.status === 401) {
-        // Session expired or was revoked: drop the dead token and re-auth.
-        logout();
-        showLoginError("Session expired. Sign in again.");
+      renderHistory(await fetchCallHistory());
+    } catch (err) {
+      if (err.sessionExpired) {
+        handleSessionExpired();
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      renderRecordings(data.recordings || []);
-    } catch (err) {
       console.warn("loadRecordings failed", err);
       els.recordingsEmpty.hidden = false;
-      els.recordingsEmpty.textContent = "Could not load records.";
+      els.recordingsEmpty.textContent = "Could not load call history.";
       els.recordingsList.innerHTML = "";
     }
   }
@@ -534,51 +548,140 @@
     );
   }
 
-  function renderRecordings(recordings) {
-    els.recordingsList.innerHTML = "";
-    const visible = recordings
-      .map((rec) => ({ rec, file: combinedFile(rec) }))
-      .filter((item) => item.file);
+  /** What the call looks like from this user's side: label + tone. */
+  function describeCall(rec) {
+    const outgoing = rec.role === "caller";
+    switch (rec.status) {
+      case "completed":
+        return { label: outgoing ? "Outgoing call" : "Incoming call", tone: "" };
+      case "missed":
+        return outgoing
+          ? { label: "No answer", tone: "warn" }
+          : { label: "Missed call", tone: "bad" };
+      case "declined":
+        return { label: outgoing ? "Declined" : "You declined", tone: "warn" };
+      case "cancelled":
+        // The caller hung up before it was answered: missed, to the callee.
+        return outgoing
+          ? { label: "Cancelled", tone: "warn" }
+          : { label: "Missed call", tone: "bad" };
+      case "failed":
+        return { label: "Call failed", tone: "bad" };
+      case "ringing":
+      case "connected":
+        return { label: "In progress", tone: "" };
+      default:
+        return { label: "Call", tone: "" };
+    }
+  }
 
-    if (!visible.length) {
+  /**
+   * Playback URLs expire (15 min). When a player fails, fetch a fresh URL
+   * for that call and resume where it stopped. Once per failure, so a
+   * missing file cannot loop.
+   */
+  function attachUrlRefresh(audio, callId) {
+    let retried = false;
+    audio.addEventListener("playing", () => {
+      retried = false;
+    });
+    audio.addEventListener("error", async () => {
+      if (retried || !state.token) return;
+      retried = true;
+      const resumeAt = audio.currentTime || 0;
+      try {
+        const calls = await fetchCallHistory();
+        const fresh = combinedFile(calls.find((c) => c.callId === callId) || {});
+        if (!fresh) return;
+        audio.src = fresh.url;
+        if (resumeAt > 0) {
+          audio.addEventListener(
+            "loadedmetadata",
+            () => {
+              audio.currentTime = resumeAt;
+            },
+            { once: true },
+          );
+        }
+        // May be blocked without a fresh click; then Play works again.
+        await audio.play().catch(() => undefined);
+      } catch (err) {
+        if (err.sessionExpired) handleSessionExpired();
+        else console.warn("refresh recording URL failed", err);
+      }
+    });
+  }
+
+  function renderHistory(calls) {
+    els.recordingsList.innerHTML = "";
+
+    if (!calls.length) {
       els.recordingsEmpty.hidden = false;
       els.recordingsEmpty.textContent =
-        "No records yet. Finish a call to save audio.";
+        "No calls yet. Your calls and recordings will show up here.";
       return;
     }
 
     els.recordingsEmpty.hidden = true;
 
-    for (const { rec, file } of visible) {
+    for (const rec of calls) {
+      const { label, tone } = describeCall(rec);
+      const file = combinedFile(rec);
+
       const card = document.createElement("article");
       card.className = "recording-card";
 
       const header = document.createElement("header");
-      const idEl = document.createElement("p");
-      idEl.className = "recording-id";
-      idEl.textContent =
-        `${rec.role === "caller" ? "To" : "From"} ${rec.peerName || "Unknown"}`;
-      idEl.title = rec.callId;
+      const who = document.createElement("div");
+      const nameEl = document.createElement("p");
+      nameEl.className = "recording-id";
+      nameEl.textContent = rec.peerName || "Unknown";
+      nameEl.title = rec.callId;
+      const statusEl = document.createElement("p");
+      statusEl.className = `call-status-label${tone ? ` ${tone}` : ""}`;
+      statusEl.textContent = label;
+      who.append(nameEl, statusEl);
+
+      const side = document.createElement("div");
+      side.className = "call-side";
       const timeEl = document.createElement("p");
       timeEl.className = "recording-time";
       const duration = formatDuration(rec);
       timeEl.textContent =
         formatWhen(rec.startedAt) + (duration ? ` · ${duration}` : "");
-      header.append(idEl, timeEl);
+      side.append(timeEl);
+
+      if (rec.peerId && rec.status !== "ringing" && rec.status !== "connected") {
+        const backBtn = document.createElement("button");
+        backBtn.type = "button";
+        backBtn.className = "btn ghost compact";
+        backBtn.textContent = "Call back";
+        backBtn.disabled = Boolean(state.callId);
+        backBtn.addEventListener("click", () => {
+          switchTab("dial");
+          void placeCall(rec.peerId, rec.peerName || "contact");
+        });
+        side.append(backBtn);
+      }
+
+      header.append(who, side);
       card.append(header);
 
-      const row = document.createElement("div");
-      row.className = "recording-file";
-      const label = document.createElement("label");
-      label.textContent = `Combined · ${formatBytes(file.size)}`;
-      const audio = document.createElement("audio");
-      audio.controls = true;
-      audio.controlsList.add("nodownload");
-      audio.preload = "none";
-      audio.src = file.url;
-      audio.addEventListener("contextmenu", (event) => event.preventDefault());
-      row.append(label, audio);
-      card.append(row);
+      if (file) {
+        const row = document.createElement("div");
+        row.className = "recording-file";
+        const fileLabel = document.createElement("label");
+        fileLabel.textContent = `Recording · ${formatBytes(file.size)}`;
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.controlsList.add("nodownload");
+        audio.preload = "none";
+        audio.src = file.url;
+        audio.addEventListener("contextmenu", (event) => event.preventDefault());
+        attachUrlRefresh(audio, rec.callId);
+        row.append(fileLabel, audio);
+        card.append(row);
+      }
 
       els.recordingsList.append(card);
     }
@@ -1018,10 +1121,11 @@
       hangup: "Call ended",
       disconnect: "Peer disconnected",
       failed: "Call failed",
+      shutdown: "Server restarting. Call ended.",
     };
     endLocalCall(
       messages[reason] || "Call ended",
-      reason === "failed" ? "bad" : "",
+      reason === "failed" || reason === "shutdown" ? "bad" : "",
     );
   });
 

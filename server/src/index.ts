@@ -4,8 +4,9 @@ import path from "node:path";
 import express from "express";
 import { Server } from "socket.io";
 import { config, SERVER_ROOT } from "./config.js";
-import { connectDatabase } from "./db.js";
+import { closeDatabase, connectDatabase } from "./db.js";
 import { authRouter } from "./routes/auth.js";
+import { createCallsRouter } from "./routes/calls.js";
 import { createRecordingsRouter } from "./routes/recordings.js";
 import { ensureAuthCollections } from "./services/authService.js";
 import { ensureCallCollections } from "./services/callRecords.js";
@@ -55,6 +56,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.use("/api/auth", authRouter);
+app.use("/api/calls", createCallsRouter(storage));
 
 // Recordings are private: listed only to call participants, played through
 // signed expiring URLs. Never serve config.recordingsDir statically.
@@ -80,6 +82,58 @@ try {
   console.error(err instanceof Error ? err.message : err);
   process.exit(1);
 }
+
+/** In S3 mode, how often to retry uploads that failed after a call. */
+const UPLOAD_RETRY_MS = 10 * 60 * 1000;
+
+async function recoverRecordings(): Promise<void> {
+  try {
+    await storage.recoverPending((callId) => callManager.isCallActive(callId));
+  } catch (err) {
+    console.error("[storage] recovery failed", err);
+  }
+}
+
+// Before any call starts: finish folders a crash or failed upload left behind.
+await recoverRecordings();
+const retryTimer =
+  config.storageMode === "s3"
+    ? setInterval(() => void recoverRecordings(), UPLOAD_RETRY_MS)
+    : undefined;
+retryTimer?.unref();
+
+/** Upper bound on waiting for recordings to finalize before exiting anyway. */
+const SHUTDOWN_TIMEOUT_MS = 25_000;
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] ${signal}: ending calls and saving recordings…`);
+
+  const force = setTimeout(() => {
+    console.error("[server] shutdown timed out, exiting");
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  force.unref();
+
+  if (retryTimer) clearInterval(retryTimer);
+  try {
+    await callManager.shutdown();
+  } catch (err) {
+    console.error("[server] ending calls failed", err);
+  }
+  // Closes every socket and the HTTP server.
+  await new Promise<void>((resolve) => {
+    void io.close(() => resolve());
+  });
+  await closeDatabase().catch(() => undefined);
+  console.log("[server] stopped");
+  process.exit(0);
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 httpServer.listen(config.port, () => {
   console.log(`Audio call server listening on http://localhost:${config.port}`);

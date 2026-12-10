@@ -573,6 +573,27 @@ body {
   white-space: nowrap;
 }
 
+.call-status-label {
+  margin: 0.2rem 0 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.call-status-label.warn {
+  color: var(--warn);
+}
+
+.call-status-label.bad {
+  color: var(--danger);
+}
+
+.call-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+}
+
 .recording-file {
   margin-top: 0.5rem;
 }

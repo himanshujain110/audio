@@ -110,12 +110,21 @@ See `server/.env.example`:
 |---|---|---|
 | `GET` | `/` | Client UI |
 | `GET` | `/health` | `{ status, onlineUsers, activeCalls, storageMode }` |
+| `GET` | `/api/calls` | **Auth required**. The signed-in user's call history (last 50): every attempt with its `status` (`completed`, `missed`, `declined`, `cancelled`, `failed`, or in progress), times, the other person, and the recording's playback URL if there is one |
 | `GET` | `/api/recordings` | **Auth required** (`Authorization: Bearer <token>`). The signed-in user's own calls (last 50) with playback URLs |
 | `GET` | `/api/recordings/:callId/:file` | Local mode only. Plays a file via the signed URL from the list (expires after 15 min) |
 
 Sign-in is rate limited (HTTP 429 when exceeded): 5 failed logins per account per 15 min, 20 login attempts per IP per 15 min, 5 sign-ups per IP per hour. Counters are in memory, per server process.
 
 Recordings are private: only the two people on a call can list or play it. Who was on each call is stored in the `calls` collection. Recordings made before this was added have no such record and are not listed.
+
+The list of who is online goes only to signed-in users, never to anonymous visitors.
+
+### Restarts and crashes
+
+- **Clean stop** (`SIGTERM` / `SIGINT`, e.g. a deploy or Ctrl+C): new calls are refused, live calls are ended with reason `shutdown`, and the server waits (up to 25 s) for recordings to be merged and saved before exiting.
+- **On startup**: calls a crash left open are closed in history (`ringing` → `missed`, `connected` → `failed`); call folders with tracks but no `merged.webm` are merged.
+- **S3 mode**: a call folder left on disk means its upload failed. It is retried on startup and every 10 minutes.
 
 ## Call flow (short)
 

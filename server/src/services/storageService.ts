@@ -10,7 +10,8 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "../config.js";
 import type { RecordingInfo } from "../types/call.js";
-import { signedRecordingUrl } from "./recordingAccess.js";
+import { isValidCallId, signedRecordingUrl } from "./recordingAccess.js";
+import { mergeCallRecordings } from "./recordingMerge.js";
 
 export interface StorageService {
   saveCallRecordings(callId: string): Promise<void>;
@@ -19,6 +20,12 @@ export interface StorageService {
    * that the user took part in the call first.
    */
   getRecording(callId: string): Promise<RecordingInfo | null>;
+  /**
+   * Finishes call folders left on disk: merges recordings a crash left
+   * unmerged and, in S3 mode, uploads what an earlier upload failed to send.
+   * Skips calls for which isActive returns true (still being written).
+   */
+  recoverPending(isActive: (callId: string) => boolean): Promise<void>;
 }
 
 const AUDIO_EXT = new Set([".webm", ".ogg", ".opus", ".wav", ".mp3"]);
@@ -27,10 +34,52 @@ function isAudioFile(name: string): boolean {
   return AUDIO_EXT.has(path.extname(name).toLowerCase());
 }
 
+/** ffmpeg's in-progress output (merged.tmp.webm): never a finished file. */
+function isTempFile(name: string): boolean {
+  return name.toLowerCase().includes(".tmp.");
+}
+
+/**
+ * Call folders under the recordings dir that are not live: merges any that
+ * have tracks but no merged file, removes empty ones, and returns the rest.
+ */
+async function settleLocalCalls(
+  root: string,
+  isActive: (callId: string) => boolean,
+): Promise<string[]> {
+  let entries;
+  try {
+    entries = await fsp.readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const settled: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isValidCallId(entry.name)) continue;
+    const callId = entry.name;
+    if (isActive(callId)) continue;
+
+    const dir = path.join(root, callId);
+    const names = await fsp.readdir(dir).catch(() => null);
+    if (!names) continue;
+    if (names.length === 0) {
+      await fsp.rmdir(dir).catch(() => undefined);
+      continue;
+    }
+    if (!names.some(isCombinedAudio) && names.some((n) => isAudioFile(n) && !isTempFile(n))) {
+      console.log(`[storage] merging unfinished recording ${callId}`);
+      await mergeCallRecordings(dir);
+    }
+    settled.push(callId);
+  }
+  return settled;
+}
+
 /** Records UI only plays the mixed file, not the separate tracks. */
 function isCombinedAudio(name: string): boolean {
   const base = path.basename(name).toLowerCase();
-  return base.startsWith("merged.") && isAudioFile(base);
+  return base.startsWith("merged.") && !isTempFile(base) && isAudioFile(base);
 }
 
 function ensureDirSync(dir: string): void {
@@ -79,12 +128,16 @@ export class LocalStorageService implements StorageService {
   }
 
   async saveCallRecordings(callId: string): Promise<void> {
-    ensureDirSync(path.join(this.root, callId));
+    // Files are already in place; a call with no audio has no folder.
     console.log(`[storage] local keep recordings/${callId}/`);
   }
 
   async getRecording(callId: string): Promise<RecordingInfo | null> {
     return readLocalCall(this.root, callId, signedRecordingUrl);
+  }
+
+  async recoverPending(isActive: (callId: string) => boolean): Promise<void> {
+    await settleLocalCalls(this.root, isActive);
   }
 }
 
@@ -125,7 +178,9 @@ export class S3StorageService implements StorageService {
       return;
     }
 
-    const files = entries.filter((e) => e.isFile() && isAudioFile(e.name));
+    const files = entries.filter(
+      (e) => e.isFile() && isAudioFile(e.name) && !isTempFile(e.name),
+    );
     if (files.length === 0) {
       console.warn(`[storage] no audio files for ${callId}`);
       return;
@@ -154,6 +209,16 @@ export class S3StorageService implements StorageService {
         `[storage] S3 upload failed for ${callId} — keeping local files`,
         err,
       );
+    }
+  }
+
+  /** Any call folder still on disk is one whose upload has not succeeded. */
+  async recoverPending(isActive: (callId: string) => boolean): Promise<void> {
+    const pending = await settleLocalCalls(config.recordingsDir, isActive);
+    for (const callId of pending) {
+      if (isActive(callId)) continue;
+      console.log(`[storage] retrying upload for ${callId}`);
+      await this.saveCallRecordings(callId);
     }
   }
 
