@@ -12,6 +12,8 @@ export interface PublicUser {
   id: string;
   name: string;
   email: string;
+  /** Emoji profile picture, or null to show initials */
+  avatar: string | null;
 }
 
 interface UserDoc {
@@ -21,6 +23,7 @@ interface UserDoc {
   passwordHash: string;
   createdAt: Date;
   passwordChangedAt?: Date;
+  avatar?: string | null;
 }
 
 interface SessionDoc {
@@ -62,7 +65,12 @@ function sessionsCollection() {
 }
 
 function toPublic(user: UserDoc): PublicUser {
-  return { id: user._id.toHexString(), name: user.name, email: user.email };
+  return {
+    id: user._id.toHexString(),
+    name: user.name,
+    email: user.email,
+    avatar: user.avatar ?? null,
+  };
 }
 
 function requireString(value: unknown): string | undefined {
@@ -184,6 +192,7 @@ export async function registerUser(input: {
       id: inserted.insertedId.toHexString(),
       name,
       email,
+      avatar: null,
     };
     const token = await createSession(inserted.insertedId);
     console.log(`[auth] registered ${email}`);
@@ -233,28 +242,22 @@ export async function getUserByToken(token: string): Promise<PublicUser | null> 
 }
 
 /**
- * Changes a signed-in user's password after checking the current one.
- * Every other session of the user is signed out; the one making the
- * change stays signed in.
+ * Changes a signed-in user's password. The live session is the proof of
+ * identity (no current-password check, by product decision). Every other
+ * session of the user is signed out; the one making the change stays in.
  */
 export async function changePassword(
   userId: string,
   currentToken: string,
-  input: { currentPassword?: unknown; newPassword?: unknown },
+  input: { newPassword?: unknown },
 ): Promise<{ signedOutSessions: number }> {
-  const currentPassword = requireString(input.currentPassword) ?? "";
-  if (!currentPassword) throw new AuthError("Enter your current password", 400);
   const newPassword = requirePassword(input.newPassword);
-  if (newPassword === currentPassword) {
-    throw new AuthError("New password must be different from the current one", 400);
-  }
 
   const _id = new ObjectId(userId);
   const user = await usersCollection().findOne({ _id });
   if (!user) throw new AuthError("Session expired. Sign in again.", 401);
-  if (!(await verifyPassword(currentPassword, user.passwordHash))) {
-    // 403, not 401: the session is fine, so the client must not sign out.
-    throw new AuthError("Current password is incorrect", 403);
+  if (await verifyPassword(newPassword, user.passwordHash)) {
+    throw new AuthError("New password must be different from the current one", 400);
   }
 
   const passwordHash = await hashPassword(newPassword);
@@ -268,6 +271,30 @@ export async function changePassword(
   });
   console.log(`[auth] password changed for ${user.email}`);
   return { signedOutSessions: removed.deletedCount };
+}
+
+/** Saves the user's profile picture (an allowed emoji, or null for initials). */
+export async function setUserAvatar(userId: string, avatar: string | null): Promise<void> {
+  await usersCollection().updateOne(
+    { _id: new ObjectId(userId) },
+    { $set: { avatar } },
+  );
+}
+
+/** Current profile pictures of the given users, for lists such as call history. */
+export async function getAvatars(userIds: string[]): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds)]
+    .filter((id) => /^[a-f0-9]{24}$/i.test(id))
+    .map((id) => new ObjectId(id));
+  const result = new Map<string, string>();
+  if (!ids.length) return result;
+  const users = await usersCollection()
+    .find({ _id: { $in: ids }, avatar: { $type: "string" } }, { projection: { avatar: 1 } })
+    .toArray();
+  for (const user of users) {
+    if (user.avatar) result.set(user._id.toHexString(), user.avatar);
+  }
+  return result;
 }
 
 export async function deleteSession(token: string): Promise<void> {

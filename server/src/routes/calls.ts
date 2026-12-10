@@ -1,5 +1,6 @@
 import express from "express";
 import { requireAuth, type AuthedRequest } from "../middleware/requireAuth.js";
+import { getAvatars } from "../services/authService.js";
 import { listCallsForUser } from "../services/callRecords.js";
 import type { StorageService } from "../services/storageService.js";
 import type { CallHistoryItem } from "../types/call.js";
@@ -19,6 +20,13 @@ export function createCallsRouter(storage: StorageService) {
     const user = req.user!;
     try {
       const calls = await listCallsForUser(user.id, HISTORY_LIMIT);
+      const avatars = await getAvatars(
+        calls.map((call) => (call.callerId === user.id ? call.calleeId : call.callerId)),
+      ).catch((err: unknown) => {
+        // Pictures are decoration: history still loads without them.
+        console.warn("[api] avatar lookup failed", err);
+        return new Map<string, string>();
+      });
       const items = await Promise.all(
         calls.map(async (call): Promise<CallHistoryItem> => {
           const isCaller = call.callerId === user.id;
@@ -36,6 +44,7 @@ export function createCallsRouter(storage: StorageService) {
             role: isCaller ? "caller" : "callee",
             peerId: isCaller ? call.calleeId : call.callerId,
             peerName: isCaller ? call.calleeName : call.callerName,
+            peerAvatar: avatars.get(isCaller ? call.calleeId : call.callerId) ?? null,
             status: call.status,
             startedAt: call.startedAt.getTime(),
             answeredAt: call.answeredAt ? call.answeredAt.getTime() : null,

@@ -116,6 +116,12 @@
             </button>
           </div>
 
+          <button id="micBlockedBar" type="button" class="mic-blocked-bar" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9v2.5a3 3 0 0 0 5.1 2.1M15 9.4V5.5a3 3 0 0 0-5.7-1.3M18.5 11.5a6.5 6.5 0 0 1-1.1 3.6M5.5 11.5a6.5 6.5 0 0 0 9.9 5.5M12 18v3M4 4l16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Microphone is blocked. Others can't hear you.</span>
+            <strong>Fix</strong>
+          </button>
+
           <div class="tab-panels">
             <!-- Contacts -->
             <div id="tabContacts" class="tab-panel active" data-tab="contacts">
@@ -215,6 +221,41 @@
               </div>
 
 
+              <section class="settings-group" aria-labelledby="avatarTitle">
+                <h3 id="avatarTitle" class="settings-title">Profile picture</h3>
+                <div class="settings-card avatar-card">
+                  <div class="avatar-current">
+                    <span id="avatarPreview" class="avatar avatar-preview">?</span>
+                    <div class="avatar-current-text">
+                      <p class="settings-label">Your picture</p>
+                      <p class="avatar-hint">Everyone you call will see it.</p>
+                    </div>
+                    <button
+                      id="avatarToggleBtn"
+                      type="button"
+                      class="avatar-toggle"
+                      aria-expanded="false"
+                      aria-controls="avatarPickerBody"
+                    >
+                      <span class="avatar-toggle-label">Change</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m6 9.5 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                  </div>
+                  <div id="avatarPickerBody" class="avatar-picker-body" inert>
+                    <div class="avatar-picker-inner">
+                      <div id="avatarTabs" class="avatar-tabs" role="tablist" aria-label="Emoji groups"></div>
+                      <div id="avatarGrid" class="avatar-grid" role="radiogroup" aria-labelledby="avatarTitle"></div>
+                      <button id="avatarResetBtn" type="button" class="avatar-reset" hidden>
+                        Use my initials instead
+                      </button>
+                    </div>
+                  </div>
+                  <p id="avatarStatus" class="form-status" aria-live="polite" hidden></p>
+                </div>
+              </section>
+
               <section class="settings-group" aria-labelledby="appearanceTitle">
                 <h3 id="appearanceTitle" class="settings-title">Appearance</h3>
                 <div class="settings-card">
@@ -275,16 +316,6 @@
                     tabindex="-1"
                     aria-hidden="true"
                   />
-                  <label class="field">
-                    <span>Current password</span>
-                    <input
-                      id="currentPasswordInput"
-                      type="password"
-                      maxlength="128"
-                      autocomplete="current-password"
-                      required
-                    />
-                  </label>
                   <label class="field">
                     <span>New password</span>
                     <input
@@ -395,8 +426,38 @@
           </nav>
         </section>
 
+        <!-- Short messages (call results when the Dial tab is not on screen) -->
+        <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+        <!-- How to turn the microphone on -->
+        <div
+          id="micHelp"
+          class="mic-help"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="micHelpTitle"
+          aria-describedby="micHelpText"
+          hidden
+        >
+          <div class="mic-help-card">
+            <div class="mic-help-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9v2.5a3 3 0 0 0 5.1 2.1M15 9.4V5.5a3 3 0 0 0-5.7-1.3M18.5 11.5a6.5 6.5 0 0 1-1.1 3.6M5.5 11.5a6.5 6.5 0 0 0 9.9 5.5M12 18v3M4 4l16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+            <h2 id="micHelpTitle">Turn on your microphone</h2>
+            <p id="micHelpText" class="mic-help-text"></p>
+            <ol id="micHelpSteps" class="mic-help-steps"></ol>
+            <div class="mic-help-actions">
+              <button id="micHelpClose" type="button" class="btn ghost">Close</button>
+              <button id="micHelpRetry" type="button" class="btn primary">Try again</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Outgoing call overlay -->
         <div id="outgoingPanel" class="call-overlay" hidden>
+          <div class="call-brand">
+            <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-brand-name">Vaani</span>
+            <span class="call-brand-kind">Voice call</span>
+          </div>
           <p class="label">Calling</p>
           <div id="outgoingAvatar" class="avatar xl pulse-ring">?</div>
           <p id="outgoingTarget" class="peer"></p>
@@ -404,14 +465,34 @@
           <button id="cancelBtn" type="button" class="btn circle danger" title="Cancel">
             ✕
           </button>
+          <footer class="brand-footer call-sponsor">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </div>
 
         <!-- In-call overlay -->
         <div id="inCallPanel" class="call-overlay in-call" hidden>
+          <div class="call-brand">
+            <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-brand-name">Vaani</span>
+            <span class="call-brand-kind">Voice call</span>
+          </div>
           <p class="label">In call</p>
           <div id="inCallAvatar" class="avatar xl">?</div>
           <p id="inCallPeer" class="peer"></p>
           <p id="callTimer" class="timer">00:00</p>
+          <div id="micWarning" class="mic-warning" role="alert" hidden>
+            <span class="mic-warning-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9v2.5a3 3 0 0 0 5.1 2.1M15 9.4V5.5a3 3 0 0 0-5.7-1.3M18.5 11.5a6.5 6.5 0 0 1-1.1 3.6M5.5 11.5a6.5 6.5 0 0 0 9.9 5.5M12 18v3M4 4l16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <span id="micWarningText" class="mic-warning-text"></span>
+            <button id="micWarningAction" type="button" class="mic-warning-action" hidden></button>
+          </div>
           <div class="call-actions">
             <button id="muteBtn" type="button" class="btn circle ghost" title="Mute">
               Mic
@@ -420,6 +501,16 @@
               ✕
             </button>
           </div>
+          <footer class="brand-footer call-sponsor">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </div>
 
         <!-- Incoming call overlay -->
@@ -431,7 +522,12 @@
           aria-modal="true"
           aria-labelledby="incomingTitle"
         >
-          <p class="label">Incoming call</p>
+          <div class="call-brand">
+            <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-brand-name">Vaani</span>
+            <span class="call-brand-kind">Incoming</span>
+          </div>
+          <p class="label">Incoming Vaani call</p>
           <div id="incomingAvatar" class="avatar xl pulse-ring">?</div>
           <p id="incomingTitle" class="peer">
             <span id="incomingFrom"></span>
@@ -444,6 +540,16 @@
               ✓
             </button>
           </div>
+          <footer class="brand-footer call-sponsor">
+            <div class="brand-ring">
+              <div class="sponsor-plate brand-plate">
+                <img src="/vanshiv-logo.svg" alt="Vanshiv" width="150" height="50" decoding="async" />
+              </div>
+            </div>
+            <p class="brand-caption">
+              <span>Sponsored by</span> <strong>Vanshiv Technologies</strong>
+            </p>
+          </footer>
         </div>
       </div>
     </div>

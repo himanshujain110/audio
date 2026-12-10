@@ -18,6 +18,13 @@
     selfEmail: document.getElementById("selfEmail"),
     selfAvatar: document.getElementById("selfAvatar"),
     greetLabel: document.getElementById("greetLabel"),
+    avatarPreview: document.getElementById("avatarPreview"),
+    avatarResetBtn: document.getElementById("avatarResetBtn"),
+    avatarToggleBtn: document.getElementById("avatarToggleBtn"),
+    avatarPickerBody: document.getElementById("avatarPickerBody"),
+    avatarTabs: document.getElementById("avatarTabs"),
+    avatarGrid: document.getElementById("avatarGrid"),
+    avatarStatus: document.getElementById("avatarStatus"),
     dialer: document.getElementById("dialer"),
     callForm: document.getElementById("callForm"),
     targetInput: document.getElementById("targetInput"),
@@ -32,6 +39,17 @@
     inCallAvatar: document.getElementById("inCallAvatar"),
     callTimer: document.getElementById("callTimer"),
     muteBtn: document.getElementById("muteBtn"),
+    micWarning: document.getElementById("micWarning"),
+    micWarningText: document.getElementById("micWarningText"),
+    micWarningAction: document.getElementById("micWarningAction"),
+    micBlockedBar: document.getElementById("micBlockedBar"),
+    micHelp: document.getElementById("micHelp"),
+    micHelpText: document.getElementById("micHelpText"),
+    micHelpSteps: document.getElementById("micHelpSteps"),
+    micHelpRetry: document.getElementById("micHelpRetry"),
+    micHelpClose: document.getElementById("micHelpClose"),
+    toast: document.getElementById("toast"),
+    tabDial: document.getElementById("tabDial"),
     endBtn: document.getElementById("endBtn"),
     incomingBanner: document.getElementById("incomingBanner"),
     incomingFrom: document.getElementById("incomingFrom"),
@@ -49,7 +67,6 @@
     accentControl: document.getElementById("accentControl"),
     passwordForm: document.getElementById("passwordForm"),
     pwUsername: document.getElementById("pwUsername"),
-    currentPasswordInput: document.getElementById("currentPasswordInput"),
     newPasswordInput: document.getElementById("newPasswordInput"),
     confirmPasswordInput: document.getElementById("confirmPasswordInput"),
     showPasswordsToggle: document.getElementById("showPasswordsToggle"),
@@ -72,8 +89,12 @@
     return s.slice(0, 2).toUpperCase();
   }
 
-  function setAvatar(el, name) {
-    if (el) el.textContent = initials(name);
+  /** Shows an emoji profile picture when there is one, otherwise initials. */
+  function setAvatar(el, name, avatar) {
+    if (!el) return;
+    const emoji = typeof avatar === "string" && avatar ? avatar : "";
+    el.textContent = emoji || initials(name);
+    el.classList.toggle("is-emoji", Boolean(emoji));
   }
 
   function updateGreeting() {
@@ -106,6 +127,13 @@
     });
     // Playback links expire, so fetch fresh ones whenever Records opens.
     if (tab === "records") void loadRecordings();
+    // The emoji list can only scroll once Profile is visible: open it at
+    // the group holding the current pick.
+    if (tab === "profile") {
+      requestAnimationFrame(() => {
+        if (avatarPicker.groupId) scrollToAvatarGroup(avatarPicker.groupId, false);
+      });
+    }
   }
 
   document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
@@ -125,6 +153,10 @@
     iceServers: [],
     callId: null,
     peerId: null,
+    /** The other participant's emoji profile picture, if any */
+    peerAvatar: null,
+    /** This user's emoji profile picture, or null for initials */
+    avatar: null,
     role: null,
     muted: false,
     timerStartedAt: null,
@@ -223,7 +255,40 @@
   function setCallStatus(text, kind = "") {
     els.callStatus.textContent = text || "";
     els.callStatus.className = `status-line${kind ? ` ${kind}` : ""}`;
+    // The status line lives on Dial. Anywhere else, say it in a toast,
+    // except steps the call screens already show.
+    if (text && !QUIET_STATUS.test(text) && !dialStatusVisible()) showToast(text, kind);
   }
+
+  const QUIET_STATUS = /^(Ready to call|Checking microphone\u2026|Ringing\u2026|Calling .*\u2026)$/;
+
+  function dialStatusVisible() {
+    const overlayOpen =
+      !els.outgoingPanel.hidden || !els.inCallPanel.hidden || !els.incomingBanner.hidden;
+    return !els.mainPanel.hidden && !els.tabDial.hidden && !overlayOpen;
+  }
+
+  let toastTimer = 0;
+
+  function showToast(text, kind = "") {
+    const toast = els.toast;
+    toast.textContent = text;
+    toast.className = `toast${kind ? ` ${kind}` : ""}`;
+    toast.hidden = false;
+    requestAnimationFrame(() => toast.classList.add("show"));
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, kind === "bad" ? 6000 : 4000);
+  }
+
+  function hideToast() {
+    els.toast.classList.remove("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      els.toast.hidden = true;
+    }, 250);
+  }
+
+  els.toast.addEventListener("click", hideToast);
 
   function showLoginError(message) {
     els.loginError.hidden = !message;
@@ -263,20 +328,31 @@
         track.enabled = !muted;
       }
     }
+    updateMicWarning();
+  }
+
+  // The tab title says who is calling, so a ringing Vaani call is
+  // recognisable even from another tab or the taskbar.
+  const BASE_TITLE = document.title;
+
+  function setCallTitle(text) {
+    document.title = text ? `${text} \u00b7 Vaani` : BASE_TITLE;
   }
 
   function showOutgoing(peerId) {
+    setCallTitle(`Calling ${peerId}\u2026`);
     els.outgoingPanel.hidden = false;
     els.inCallPanel.hidden = true;
     els.incomingBanner.hidden = true;
     els.outgoingTarget.textContent = peerId;
-    setAvatar(els.outgoingAvatar, peerId);
+    setAvatar(els.outgoingAvatar, peerId, state.peerAvatar);
   }
 
   function showIncoming(from) {
+    setCallTitle(`\ud83d\udcde ${from} is calling\u2026`);
     els.incomingFrom.textContent = from;
     els.incomingBanner.hidden = false;
-    setAvatar(els.incomingAvatar, from);
+    setAvatar(els.incomingAvatar, from, state.peerAvatar);
     startRingtone();
   }
 
@@ -287,15 +363,19 @@
 
   function showInCall(peerId) {
     hideIncoming();
+    setCallTitle(`In call with ${peerId}`);
     els.outgoingPanel.hidden = true;
     els.inCallPanel.hidden = false;
     els.inCallPeer.textContent = peerId;
-    setAvatar(els.inCallAvatar, peerId);
+    setAvatar(els.inCallAvatar, peerId, state.peerAvatar);
     setMuted(false);
     startTimer();
+    startMicMonitor();
   }
 
   function resetCallUi(statusText = "", kind = "") {
+    setCallTitle("");
+    stopMicMonitor();
     stopRingtone();
     stopTimer();
     hideIncoming();
@@ -306,6 +386,7 @@
     setMuted(false);
     state.callId = null;
     state.peerId = null;
+    state.peerAvatar = null;
     state.role = null;
     setCallStatus(statusText, kind);
     renderOnlineUsers(state.lastOnlineUsers);
@@ -361,6 +442,232 @@
     }
     return err?.message || "Microphone access failed";
   }
+
+  // ---------------------------------------------------------------------------
+  // Microphone: help when it is off, warnings while it is not being heard
+  // ---------------------------------------------------------------------------
+
+  /** Plain steps for the problem behind a getUserMedia failure. */
+  function micHelpFor(err) {
+    const name = err?.name || "";
+    if (!window.isSecureContext || name === "SecurityError") {
+      return {
+        text: "Your browser only allows the microphone on a secure page.",
+        steps: ["Open Vaani over https:// (or http://localhost on this computer).", "Then start the call again."],
+      };
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return {
+        text: "We couldn't find a microphone on this device.",
+        steps: ["Plug in a headset or microphone.", "Tap Try again."],
+      };
+    }
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return {
+        text: "Another app is using your microphone.",
+        steps: ["Close other call or recording apps (Zoom, Meet, WhatsApp…).", "Tap Try again."],
+      };
+    }
+    return {
+      text: "Vaani can't use your microphone, so the other person won't hear your voice.",
+      steps: [
+        "Tap the lock (or ⓘ) icon next to the web address.",
+        "Set Microphone to Allow.",
+        "Reload the page, or tap Try again.",
+      ],
+    };
+  }
+
+  function showMicHelp(err) {
+    const help = micHelpFor(err);
+    els.micHelpText.textContent = help.text;
+    els.micHelpSteps.innerHTML = "";
+    for (const step of help.steps) {
+      const li = document.createElement("li");
+      li.textContent = step;
+      els.micHelpSteps.append(li);
+    }
+    hideToast(); // the sheet says it in full
+    els.micHelp.hidden = false;
+    els.micHelpRetry.focus();
+  }
+
+  function hideMicHelp() {
+    els.micHelp.hidden = true;
+  }
+
+  els.micHelpClose.addEventListener("click", hideMicHelp);
+  els.micHelp.addEventListener("click", (event) => {
+    if (event.target === els.micHelp) hideMicHelp();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.micHelp.hidden) hideMicHelp();
+  });
+
+  // A tap, so Safari lets us ask again.
+  els.micHelpRetry.addEventListener("click", async () => {
+    els.micHelpRetry.disabled = true;
+    try {
+      const stream = await acquireMicrophone();
+      // Only a check unless a call is using it.
+      if (!state.callId) stopLocalStream();
+      else if (stream) await useNewMicStream(stream);
+      hideMicHelp();
+      els.micBlockedBar.hidden = true;
+      showToast("Microphone is on. You're good to talk.", "ok");
+    } catch (err) {
+      showMicHelp(err);
+    } finally {
+      els.micHelpRetry.disabled = false;
+    }
+  });
+
+  els.micBlockedBar.addEventListener("click", () =>
+    showMicHelp({ name: "NotAllowedError" }),
+  );
+
+  // Warn up front when the browser has blocked the mic for this site.
+  navigator.permissions
+    ?.query({ name: "microphone" })
+    .then((status) => {
+      const update = () => {
+        els.micBlockedBar.hidden = status.state !== "denied";
+      };
+      update();
+      status.onchange = update;
+    })
+    .catch(() => {
+      /* not supported (e.g. some Firefox versions): the call-time help covers it */
+    });
+
+  /** Puts a fresh microphone track into the live call. */
+  async function useNewMicStream(stream) {
+    const track = stream.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !state.muted;
+    const sender = state.pc
+      ?.getSenders()
+      .find((s) => s.track === null || s.track?.kind === "audio");
+    if (sender) await sender.replaceTrack(track);
+    startMicMonitor();
+  }
+
+  const micMon = {
+    track: null,
+    source: null,
+    analyser: null,
+    timer: 0,
+    silentTicks: 0,
+    silent: false,
+  };
+
+  /** Watches the mic during a call: device mute, unplugged, or pure silence. */
+  function startMicMonitor() {
+    stopMicMonitor();
+    const track = state.localStream?.getAudioTracks()[0] || null;
+    micMon.track = track;
+    if (track) {
+      track.addEventListener("mute", updateMicWarning);
+      track.addEventListener("unmute", updateMicWarning);
+      track.addEventListener("ended", updateMicWarning);
+      try {
+        ensureAudioCtx();
+        micMon.source = audioCtx.createMediaStreamSource(new MediaStream([track]));
+        micMon.analyser = audioCtx.createAnalyser();
+        micMon.analyser.fftSize = 1024;
+        micMon.source.connect(micMon.analyser);
+        const buf = new Float32Array(micMon.analyser.fftSize);
+        micMon.timer = setInterval(() => {
+          // A real, working mic always has some noise; exact zeros mean the
+          // device (or OS) is sending nothing at all.
+          const measurable =
+            audioCtx.state === "running" && !state.muted && track.enabled && !track.muted;
+          let peak = 1;
+          if (measurable) {
+            micMon.analyser.getFloatTimeDomainData(buf);
+            peak = 0;
+            for (let i = 0; i < buf.length; i += 1) peak = Math.max(peak, Math.abs(buf[i]));
+          }
+          micMon.silentTicks = measurable && peak < 1e-5 ? micMon.silentTicks + 1 : 0;
+          const silent = micMon.silentTicks >= 12; // ~6 seconds
+          if (silent !== micMon.silent) {
+            micMon.silent = silent;
+            updateMicWarning();
+          }
+        }, 500);
+      } catch (err) {
+        console.warn("mic level monitor unavailable", err);
+      }
+    }
+    updateMicWarning();
+  }
+
+  function stopMicMonitor() {
+    clearInterval(micMon.timer);
+    const track = micMon.track;
+    if (track) {
+      track.removeEventListener("mute", updateMicWarning);
+      track.removeEventListener("unmute", updateMicWarning);
+      track.removeEventListener("ended", updateMicWarning);
+    }
+    try {
+      micMon.source?.disconnect();
+    } catch {
+      /* already gone */
+    }
+    Object.assign(micMon, {
+      track: null,
+      source: null,
+      analyser: null,
+      timer: 0,
+      silentTicks: 0,
+      silent: false,
+    });
+    if (els.micWarning) els.micWarning.hidden = true;
+  }
+
+  /** The in-call banner: says plainly when the other person can't hear you. */
+  function updateMicWarning() {
+    if (!els.micWarning) return;
+    if (els.inCallPanel.hidden) {
+      els.micWarning.hidden = true;
+      return;
+    }
+    const track = micMon.track;
+    let text = "";
+    let action = "";
+    if (!track || track.readyState === "ended") {
+      text = "Your microphone disconnected. They can't hear you.";
+      action = "Reconnect";
+    } else if (state.muted) {
+      text = "You're muted. They can't hear you.";
+      action = "Unmute";
+    } else if (track.muted) {
+      text = "Your device has muted the microphone. Unmute it to be heard.";
+    } else if (micMon.silent) {
+      text = "No sound from your microphone. Check it isn't muted or switched off.";
+    }
+    els.micWarning.hidden = !text;
+    els.micWarningText.textContent = text;
+    els.micWarningAction.hidden = !action;
+    els.micWarningAction.textContent = action;
+    els.micWarningAction.dataset.action = action;
+  }
+
+  els.micWarningAction.addEventListener("click", async () => {
+    const action = els.micWarningAction.dataset.action;
+    if (action === "Unmute") {
+      setMuted(false);
+      return;
+    }
+    if (action === "Reconnect") {
+      try {
+        await useNewMicStream(await acquireMicrophone());
+      } catch (err) {
+        showMicHelp(err);
+      }
+    }
+  });
 
   /**
    * Must run from a click/tap on Safari/macOS. Socket callbacks are not a gesture.
@@ -443,7 +750,7 @@
       wrap.className = "avatar-wrap";
       const av = document.createElement("span");
       av.className = "avatar";
-      av.textContent = initials(entry.name || "?");
+      setAvatar(av, entry.name || "?", entry.avatar);
       const dot = document.createElement("span");
       dot.className = `online-dot${busy ? " busy" : ""}`;
       dot.title = busy ? "In a call" : "Available";
@@ -466,7 +773,7 @@
         callBtn.textContent = "Call";
         callBtn.addEventListener("click", () => {
           // Dial by id: the online list carries no emails, and names can repeat.
-          switchTab("dial");
+          // Stay on Contacts: the call screen covers it, and it is still here after.
           void placeCall(userId, entry.name || "contact");
         });
         li.append(callBtn);
@@ -858,6 +1165,7 @@
 
     const avatar = el("span", "avatar call-avatar", initials(name));
     avatar.style.setProperty("--hue", String(avatarHue(name)));
+    setAvatar(avatar, name, rec.peerAvatar);
 
     const meta = el("div", "call-meta");
     const nameEl = el("p", "call-name", name);
@@ -884,7 +1192,6 @@
       backBtn.innerHTML = ICONS.phone;
       backBtn.disabled = Boolean(state.callId);
       backBtn.addEventListener("click", () => {
-        switchTab("dial");
         void placeCall(rec.peerId, rec.peerName || "contact");
       });
       side.append(backBtn);
@@ -972,6 +1279,7 @@
     } catch (err) {
       console.error("getUserMedia failed", err);
       hangupAndReset(micErrorMessage(err), "bad");
+      showMicHelp(err);
       return;
     }
 
@@ -1131,14 +1439,15 @@
     showLoginError("");
   }
 
-  function showSignedIn({ userId, name, email, iceServers }) {
+  function showSignedIn({ userId, name, email, avatar, iceServers }) {
     state.userId = userId;
     state.name = name;
     state.email = email;
+    state.avatar = avatar || null;
     state.iceServers = iceServers || [];
     els.selfId.textContent = name || userId;
     els.selfEmail.textContent = email || "";
-    setAvatar(els.selfAvatar, name || userId);
+    setAvatar(els.selfAvatar, name || userId, state.avatar);
     updateGreeting();
     fillProfile();
     resetPasswordForm();
@@ -1156,6 +1465,7 @@
     state.token = null;
     state.userId = null;
     state.name = null;
+    state.avatar = null;
     state.email = null;
     localStorage.removeItem(AUTH_TOKEN_KEY);
     els.recordingsList.innerHTML = "";
@@ -1264,7 +1574,241 @@
   function fillProfile() {
     // Lets password managers tie the new password to this account.
     els.pwUsername.value = state.email || "";
+    els.avatarStatus.hidden = true;
+    setAvatarPickerOpen(false);
+    paintAvatarChoice();
+    void loadAvatarGroups();
   }
+
+  /** Shows or hides the emoji picker under "Your picture". */
+  function setAvatarPickerOpen(open) {
+    const body = els.avatarPickerBody;
+    body.classList.toggle("open", open);
+    body.inert = !open; // closed: its buttons are skipped by Tab and screen readers
+    els.avatarToggleBtn.setAttribute("aria-expanded", String(open));
+    els.avatarToggleBtn.querySelector(".avatar-toggle-label").textContent = open
+      ? "Done"
+      : "Change";
+    if (open) {
+      void loadAvatarGroups().then(() => {
+        // Now that the list is visible it can scroll to the current group.
+        requestAnimationFrame(() => {
+          if (avatarPicker.groupId) scrollToAvatarGroup(avatarPicker.groupId, false);
+        });
+      });
+    }
+  }
+
+  // ----- Emoji profile picture -----
+
+  const avatarPicker = {
+    groups: null,
+    loading: null,
+    groupId: null,
+    saving: false,
+    autoScrolling: false,
+    autoScrollTimer: 0,
+  };
+
+  async function loadAvatarGroups() {
+    if (avatarPicker.groups) return;
+    if (!avatarPicker.loading) {
+      avatarPicker.loading = fetch("/api/profile/avatars")
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((data) => {
+          avatarPicker.groups = Array.isArray(data.groups) ? data.groups : [];
+        })
+        .catch((err) => {
+          console.warn("load avatars failed", err);
+          avatarPicker.loading = null;
+        });
+    }
+    await avatarPicker.loading;
+    renderAvatarPicker();
+  }
+
+  function renderAvatarPicker() {
+    const groups = avatarPicker.groups;
+    if (!groups || !groups.length || els.avatarGrid.childElementCount) {
+      paintAvatarChoice();
+      return;
+    }
+
+    for (const group of groups) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "avatar-tab";
+      tab.role = "tab";
+      tab.dataset.group = group.id;
+      tab.textContent = `${group.emojis[0]} ${group.label}`;
+      els.avatarTabs.append(tab);
+
+      // One scrolling list, a titled section per group.
+      const section = document.createElement("section");
+      section.className = "avatar-section";
+      section.dataset.section = group.id;
+      const title = document.createElement("p");
+      title.className = "avatar-section-title";
+      title.textContent = group.label;
+      const grid = document.createElement("div");
+      grid.className = "avatar-section-grid";
+      for (const emoji of group.emojis) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "avatar-option";
+        btn.role = "radio";
+        btn.dataset.emoji = emoji;
+        btn.textContent = emoji;
+        btn.setAttribute("aria-label", `Use ${emoji} as profile picture`);
+        grid.append(btn);
+      }
+      section.append(title, grid);
+      els.avatarGrid.append(section);
+    }
+
+    // Open at the group holding the current pick.
+    const own = groups.find((g) => g.emojis.includes(state.avatar));
+    avatarPicker.groupId = (own || groups[0]).id;
+    paintAvatarChoice();
+    scrollToAvatarGroup(avatarPicker.groupId, false);
+  }
+
+  function avatarSection(groupId) {
+    return els.avatarGrid.querySelector(`[data-section="${groupId}"]`);
+  }
+
+  /** Scrolls the emoji list (not the page) to a group's section. */
+  function scrollToAvatarGroup(groupId, smooth = true) {
+    const section = avatarSection(groupId);
+    if (!section) return;
+    avatarPicker.autoScrolling = smooth;
+    els.avatarGrid.scrollTo({ top: section.offsetTop, behavior: smooth ? "smooth" : "instant" });
+    if (smooth) {
+      clearTimeout(avatarPicker.autoScrollTimer);
+      avatarPicker.autoScrollTimer = setTimeout(() => {
+        avatarPicker.autoScrolling = false;
+      }, 700);
+    }
+    revealAvatarTab(groupId);
+  }
+
+  /** Keeps the active category chip visible in the horizontal tab strip. */
+  function revealAvatarTab(groupId) {
+    const tab = els.avatarTabs.querySelector(`[data-group="${groupId}"]`);
+    if (!tab) return;
+    const strip = els.avatarTabs;
+    const left = tab.offsetLeft - strip.offsetLeft;
+    if (left < strip.scrollLeft || left + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollTo({ left: Math.max(0, left - 16), behavior: "smooth" });
+    }
+  }
+
+  /** Reflects state.avatar in the preview, header, tabs and grid. */
+  function paintAvatarChoice() {
+    const label = state.name || state.userId || "?";
+    setAvatar(els.avatarPreview, label, state.avatar);
+    setAvatar(els.selfAvatar, label, state.avatar);
+    els.avatarResetBtn.hidden = !state.avatar;
+    els.avatarTabs.querySelectorAll("[data-group]").forEach((tab) => {
+      const on = tab.dataset.group === avatarPicker.groupId;
+      tab.classList.toggle("active", on);
+      tab.setAttribute("aria-selected", String(on));
+    });
+    els.avatarGrid.querySelectorAll("[data-emoji]").forEach((btn) => {
+      const on = btn.dataset.emoji === state.avatar;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+    });
+  }
+
+  async function saveAvatar(avatar) {
+    if (avatarPicker.saving || avatar === state.avatar) return;
+    const previous = state.avatar;
+    avatarPicker.saving = true;
+    state.avatar = avatar; // optimistic: feels instant, reverted on failure
+    paintAvatarChoice();
+    els.avatarStatus.hidden = true;
+    try {
+      const res = await fetch("/api/profile/avatar", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify({ avatar }),
+      });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save your profile picture.");
+    } catch (err) {
+      state.avatar = previous;
+      paintAvatarChoice();
+      els.avatarStatus.hidden = false;
+      els.avatarStatus.className = "form-status bad";
+      els.avatarStatus.textContent =
+        err instanceof TypeError ? "Network error. Try again." : err.message;
+    } finally {
+      avatarPicker.saving = false;
+    }
+  }
+
+  els.avatarTabs.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-group]");
+    if (!tab) return;
+    avatarPicker.groupId = tab.dataset.group;
+    paintAvatarChoice();
+    scrollToAvatarGroup(tab.dataset.group);
+  });
+
+  // Scroll-spy: the tab follows the section being looked at.
+  let avatarSpyFrame = 0;
+  els.avatarGrid.addEventListener(
+    "scroll",
+    () => {
+      if (avatarSpyFrame) return;
+      avatarSpyFrame = requestAnimationFrame(() => {
+        avatarSpyFrame = 0;
+        if (avatarPicker.autoScrolling) return;
+        const top = els.avatarGrid.scrollTop + 12;
+        let current = null;
+        for (const section of els.avatarGrid.querySelectorAll("[data-section]")) {
+          if (section.offsetTop <= top) current = section.dataset.section;
+        }
+        // At the very bottom, the last (short) section is the one in view.
+        const grid = els.avatarGrid;
+        if (grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 2) {
+          const all = grid.querySelectorAll("[data-section]");
+          current = all[all.length - 1]?.dataset.section ?? current;
+        }
+        if (current && current !== avatarPicker.groupId) {
+          avatarPicker.groupId = current;
+          paintAvatarChoice();
+          revealAvatarTab(current);
+        }
+      });
+    },
+    { passive: true },
+  );
+  els.avatarGrid.addEventListener("scrollend", () => {
+    avatarPicker.autoScrolling = false;
+  });
+
+  els.avatarGrid.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-emoji]");
+    if (btn) void saveAvatar(btn.dataset.emoji);
+  });
+
+  els.avatarResetBtn.addEventListener("click", () => void saveAvatar(null));
+
+  els.avatarToggleBtn.addEventListener("click", () => {
+    setAvatarPickerOpen(!els.avatarPickerBody.classList.contains("open"));
+  });
+
+  // Tapping the big preview opens the picker too.
+  els.avatarPreview.addEventListener("click", () => setAvatarPickerOpen(true));
 
   function setPasswordStatus(message, kind) {
     els.passwordStatus.hidden = !message;
@@ -1282,7 +1826,6 @@
   function setPasswordVisibility(visible) {
     els.showPasswordsToggle.checked = visible;
     for (const input of [
-      els.currentPasswordInput,
       els.newPasswordInput,
       els.confirmPasswordInput,
     ]) {
@@ -1296,15 +1839,9 @@
 
   els.passwordForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const currentPassword = els.currentPasswordInput.value;
     const newPassword = els.newPasswordInput.value;
     const confirm = els.confirmPasswordInput.value;
 
-    if (!currentPassword) {
-      setPasswordStatus("Enter your current password.", "bad");
-      els.currentPasswordInput.focus();
-      return;
-    }
     if (newPassword.length < 6) {
       setPasswordStatus("New password must be at least 6 characters.", "bad");
       els.newPasswordInput.focus();
@@ -1313,11 +1850,6 @@
     if (newPassword !== confirm) {
       setPasswordStatus("New passwords don't match.", "bad");
       els.confirmPasswordInput.focus();
-      return;
-    }
-    if (newPassword === currentPassword) {
-      setPasswordStatus("Choose a password different from the current one.", "bad");
-      els.newPasswordInput.focus();
       return;
     }
 
@@ -1330,7 +1862,7 @@
           "Content-Type": "application/json",
           Authorization: `Bearer ${state.token}`,
         },
-        body: JSON.stringify({ currentPassword, newPassword }),
+        body: JSON.stringify({ newPassword }),
       });
       if (res.status === 401) {
         handleSessionExpired();
@@ -1339,10 +1871,7 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setPasswordStatus(data.error || "Could not change password.", "bad");
-        if (res.status === 403) {
-          els.currentPasswordInput.select();
-          els.currentPasswordInput.focus();
-        }
+        els.newPasswordInput.focus();
         return;
       }
       els.passwordForm.reset();
@@ -1421,8 +1950,8 @@
     }
   });
 
-  socket.on("user:registered", ({ userId, name, email, iceServers }) => {
-    showSignedIn({ userId, name, email, iceServers });
+  socket.on("user:registered", ({ userId, name, email, avatar, iceServers }) => {
+    showSignedIn({ userId, name, email, avatar, iceServers });
   });
 
   els.refreshRecordingsBtn?.addEventListener("click", () => {
@@ -1471,6 +2000,7 @@
       console.error("getUserMedia failed", err);
       els.callBtn.disabled = false;
       setCallStatus(micErrorMessage(err), "bad");
+      showMicHelp(err);
       return;
     }
     setCallStatus(`Calling ${label}…`);
@@ -1483,9 +2013,10 @@
     void placeCall(to, to);
   });
 
-  socket.on("call:ringing", ({ callId, to }) => {
+  socket.on("call:ringing", ({ callId, to, toAvatar }) => {
     state.callId = callId;
     state.peerId = to;
+    state.peerAvatar = toAvatar || null;
     state.role = "caller";
     showOutgoing(to);
     setCallStatus("Ringing…", "warn");
@@ -1513,9 +2044,10 @@
   // Incoming call
   // ---------------------------------------------------------------------------
 
-  socket.on("call:incoming", ({ callId, from }) => {
+  socket.on("call:incoming", ({ callId, from, fromAvatar }) => {
     state.callId = callId;
     state.peerId = from;
+    state.peerAvatar = fromAvatar || null;
     state.role = "callee";
     showIncoming(from);
   });
@@ -1534,6 +2066,7 @@
       els.pickupBtn.disabled = false;
       socket.emit("call:reject", { callId });
       endLocalCall(micErrorMessage(err), "bad");
+      showMicHelp(err);
       return;
     }
     if (!isActiveCall(callId)) {
