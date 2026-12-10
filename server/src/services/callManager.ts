@@ -6,9 +6,14 @@ import {
   findUsersByIdentity,
   getUserByToken,
 } from "./authService.js";
-import { recordCallEnded, recordCallStarted } from "./callRecords.js";
+import {
+  recordCallAnswered,
+  recordCallEnded,
+  recordCallRinging,
+} from "./callRecords.js";
 import type {
   CallEndReason,
+  CallOutcome,
   CallRole,
   CallSession,
   ClientToServerEvents,
@@ -34,6 +39,9 @@ export type AppSocket = Socket<
   SocketData
 >;
 
+/** Signed-in sockets. Presence goes only here, never to anonymous visitors. */
+const ONLINE_ROOM = "online";
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -54,6 +62,10 @@ export class CallManager {
   private readonly profiles = new Map<string, { name: string }>();
   /** callIds currently being cleaned up (idempotent) */
   private readonly cleaning = new Set<string>();
+  /** Cleanups in flight, so shutdown can wait for recordings to finish */
+  private readonly pendingCleanups = new Set<Promise<void>>();
+  /** Set once the server starts shutting down: no new calls */
+  private closing = false;
 
   constructor(
     private readonly io: AppServer,
@@ -96,7 +108,7 @@ export class CallManager {
   }
 
   private broadcastOnlineUsers(): void {
-    this.io.emit("users:online", this.getOnlineUsersPayload());
+    this.io.to(ONLINE_ROOM).emit("users:online", this.getOnlineUsersPayload());
   }
 
   attach(socket: AppSocket): void {
@@ -164,6 +176,7 @@ export class CallManager {
     socket.data.name = user.name;
     socket.data.email = user.email;
     socket.data.token = token;
+    void socket.join(ONLINE_ROOM);
 
     socket.emit("user:registered", {
       userId: user.id,
@@ -171,7 +184,7 @@ export class CallManager {
       email: user.email,
       iceServers: config.iceServers,
     });
-    socket.emit("users:online", this.getOnlineUsersPayload());
+    // Includes this socket, now that it is in the room.
     this.broadcastOnlineUsers();
 
     console.log(`[call] online ${user.email} (${socket.id})`);
@@ -207,6 +220,12 @@ export class CallManager {
       socket.emit("user:error", { message: "Sign in before calling" });
       return;
     }
+    if (this.closing) {
+      socket.emit("user:error", {
+        message: "Server is restarting. Try again in a moment.",
+      });
+      return;
+    }
 
     if (!isNonEmptyString(payload?.to)) {
       socket.emit("user:error", { message: "Enter a name or email" });
@@ -227,7 +246,7 @@ export class CallManager {
       socket.emit("user:error", { message: "Could not look up that user" });
       return;
     }
-    if (socket.data.userId !== callerId) return;
+    if (socket.data.userId !== callerId || this.closing) return;
 
     if (matches.length === 0) {
       socket.emit("user:error", {
@@ -284,6 +303,11 @@ export class CallManager {
     this.userCall.set(callerId, callId);
     this.userCall.set(calleeId, callId);
 
+    void recordCallRinging(this.participantsOf(session)).catch((err: unknown) => {
+      // Not fatal: the record is written in full when the call ends.
+      console.error(`[call] could not save call record ${callId}`, err);
+    });
+
     socket.emit("call:ringing", { callId, to: target.name });
     this.io.to(calleeSocketId).emit("call:incoming", {
       callId,
@@ -304,7 +328,7 @@ export class CallManager {
     const session = this.calls.get(payload.callId);
     if (!session || session.state !== "ringing") return;
     if (session.calleeId !== userId) return;
-    if (this.cleaning.has(session.callId)) return;
+    if (this.cleaning.has(session.callId) || this.closing) return;
 
     if (session.ringTimer) {
       clearTimeout(session.ringTimer);
@@ -312,17 +336,13 @@ export class CallManager {
     }
 
     session.state = "connected";
-    // Ownership record: only these two users may list or play the recording.
-    void recordCallStarted({
-      callId: session.callId,
-      callerId: session.callerId,
-      calleeId: session.calleeId,
-      callerName: this.displayName(session.callerId),
-      calleeName: this.displayName(session.calleeId),
-      startedAt: new Date(),
-    }).catch((err: unknown) => {
-      console.error(`[call] could not save call record ${session.callId}`, err);
-    });
+    session.answeredAt = Date.now();
+    void recordCallAnswered(session.callId, new Date(session.answeredAt)).catch(
+      (err: unknown) => {
+        // Not fatal: the record is written in full when the call ends.
+        console.error(`[call] could not mark call answered ${session.callId}`, err);
+      },
+    );
     session.bridge = new CallBridge(
       session.callId,
       config.iceServers,
@@ -375,6 +395,7 @@ export class CallManager {
         : session.callerSocketId;
 
     session.state = "rejected";
+    session.outcome = userId === session.calleeId ? "declined" : "cancelled";
     this.io.to(otherSocketId).emit("call:rejected", {
       callId: session.callId,
       by: this.displayName(userId),
@@ -409,6 +430,7 @@ export class CallManager {
         : session.callerSocketId;
 
     session.state = "ended";
+    session.outcome = "completed";
     this.io.to(otherSocketId).emit("call:ended", {
       callId: session.callId,
       reason: "hangup",
@@ -424,6 +446,7 @@ export class CallManager {
     if (this.cleaning.has(callId)) return;
 
     session.state = "timeout";
+    session.outcome = "missed";
     this.io.to(session.callerSocketId).emit("call:timeout", { callId });
     this.io.to(session.calleeSocketId).emit("call:timeout", { callId });
 
@@ -455,6 +478,9 @@ export class CallManager {
         if (session.state === "ringing") {
           // Treat as reject/cancel — do NOT run storage finalize
           session.state = "rejected";
+          // Caller left: they gave up. Callee left: they never answered.
+          session.outcome =
+            userId === session.callerId ? "cancelled" : "missed";
           this.io.to(otherSocketId).emit("call:rejected", {
             callId: session.callId,
             by: this.displayName(userId),
@@ -465,6 +491,7 @@ export class CallManager {
           void this.cleanupCall(session.callId, "rejected");
         } else {
           session.state = "ended";
+          session.outcome = "completed";
           this.io.to(otherSocketId).emit("call:ended", {
             callId: session.callId,
             reason: "disconnect",
@@ -488,6 +515,7 @@ export class CallManager {
     if (this.cleaning.has(callId)) return;
 
     session.state = "ended";
+    session.outcome = "failed";
     const payload = { callId, reason: "failed" as const };
     this.io.to(session.callerSocketId).emit("call:ended", payload);
     this.io.to(session.calleeSocketId).emit("call:ended", payload);
@@ -573,59 +601,111 @@ export class CallManager {
   // Cleanup
   // ---------------------------------------------------------------------------
 
-  private async cleanupCall(
+  private participantsOf(session: CallSession) {
+    return {
+      callId: session.callId,
+      callerId: session.callerId,
+      calleeId: session.calleeId,
+      callerName: this.displayName(session.callerId),
+      calleeName: this.displayName(session.calleeId),
+      startedAt: new Date(session.createdAt),
+    };
+  }
+
+  /** Fallback when a transition did not set an outcome. */
+  private static outcomeFor(
+    session: CallSession,
+    reason: CallEndReason,
+  ): CallOutcome {
+    if (reason === "failed") return "failed";
+    return session.answeredAt ? "completed" : "missed";
+  }
+
+  private cleanupCall(callId: string, reason: CallEndReason): Promise<void> {
+    if (this.cleaning.has(callId)) return Promise.resolve();
+    this.cleaning.add(callId);
+    const work = this.runCleanup(callId, reason).finally(() => {
+      this.cleaning.delete(callId);
+      this.pendingCleanups.delete(work);
+    });
+    this.pendingCleanups.add(work);
+    return work;
+  }
+
+  private async runCleanup(
     callId: string,
     reason: CallEndReason,
   ): Promise<void> {
-    if (this.cleaning.has(callId)) return;
-    this.cleaning.add(callId);
+    const session = this.calls.get(callId);
+    if (!session) return;
+
+    if (session.ringTimer) {
+      clearTimeout(session.ringTimer);
+      session.ringTimer = undefined;
+    }
+
+    // Release user↔call mapping early so new calls can start while
+    // bridge close / storage finalize are still running.
+    this.userCall.delete(session.callerId);
+    this.userCall.delete(session.calleeId);
+
+    // Stops recorders and merges; must finish before storage saves.
+    if (session.bridge) {
+      try {
+        await session.bridge.close();
+      } catch (err) {
+        console.error(`[call] bridge close failed for ${callId}`, err);
+      }
+      session.bridge = null;
+    }
 
     try {
-      const session = this.calls.get(callId);
-      if (!session) return;
-
-      if (session.ringTimer) {
-        clearTimeout(session.ringTimer);
-        session.ringTimer = undefined;
-      }
-
-      // Release user↔call mapping early so new calls can start while
-      // bridge close / storage finalize are still running.
-      this.userCall.delete(session.callerId);
-      this.userCall.delete(session.calleeId);
-
-      if (session.bridge) {
-        try {
-          await session.bridge.close();
-        } catch (err) {
-          console.error(`[call] bridge close failed for ${callId}`, err);
-        }
-        session.bridge = null;
-      }
-
-      // Only finalize storage for calls that reached connected (had media)
-      if (
-        reason === "hangup" ||
-        reason === "disconnect" ||
-        reason === "failed"
-      ) {
-        try {
-          await recordCallEnded(callId, reason);
-        } catch (err) {
-          console.error(`[call] could not mark call ended ${callId}`, err);
-        }
-        try {
-          await this.storage.saveCallRecordings(callId);
-        } catch (err) {
-          console.error(`[storage] save failed for ${callId}`, err);
-        }
-      }
-
-      this.calls.delete(callId);
-      this.broadcastOnlineUsers();
-    } finally {
-      this.cleaning.delete(callId);
+      await recordCallEnded({
+        ...this.participantsOf(session),
+        answeredAt: session.answeredAt ? new Date(session.answeredAt) : undefined,
+        endedAt: new Date(),
+        outcome: session.outcome ?? CallManager.outcomeFor(session, reason),
+        endReason: reason,
+      });
+    } catch (err) {
+      console.error(`[call] could not save call end ${callId}`, err);
     }
+
+    // Only answered calls had media to save.
+    if (session.answeredAt) {
+      try {
+        await this.storage.saveCallRecordings(callId);
+      } catch (err) {
+        console.error(`[storage] save failed for ${callId}`, err);
+      }
+    }
+
+    this.calls.delete(callId);
+    this.broadcastOnlineUsers();
+  }
+
+  /** True while a call's files may still be written (live or finalizing). */
+  isCallActive(callId: string): boolean {
+    return this.calls.has(callId);
+  }
+
+  /**
+   * Ends every live call and waits for recordings to be finalized and saved,
+   * so a restart or deploy does not leave broken files. Refuses new calls.
+   */
+  async shutdown(): Promise<void> {
+    this.closing = true;
+    for (const session of this.calls.values()) {
+      if (session.state !== "ringing" && session.state !== "connected") continue;
+      if (this.cleaning.has(session.callId)) continue;
+      session.outcome = session.answeredAt ? "completed" : "missed";
+      session.state = "ended";
+      const payload = { callId: session.callId, reason: "shutdown" as const };
+      this.io.to(session.callerSocketId).emit("call:ended", payload);
+      this.io.to(session.calleeSocketId).emit("call:ended", payload);
+      void this.cleanupCall(session.callId, "shutdown");
+    }
+    await Promise.allSettled([...this.pendingCleanups]);
   }
 
   private clearSocketRegistration(socket: AppSocket): void {
@@ -644,6 +724,7 @@ export class CallManager {
     socket.data.name = undefined;
     socket.data.email = undefined;
     socket.data.token = undefined;
+    void socket.leave(ONLINE_ROOM);
     if (removed) {
       this.broadcastOnlineUsers();
     }

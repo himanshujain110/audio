@@ -15,7 +15,26 @@ export type CallEndReason =
   | "disconnect"
   | "rejected"
   | "timeout"
+  | "failed"
+  | "shutdown";
+
+/**
+ * How a call attempt turned out, as call history shows it.
+ * - completed: answered, then hung up or dropped
+ * - missed: not answered in time (or the callee went offline while ringing)
+ * - declined: the callee cut the call
+ * - cancelled: the caller gave up before it was answered
+ * - failed: answered, but the media connection failed
+ */
+export type CallOutcome =
+  | "completed"
+  | "missed"
+  | "declined"
+  | "cancelled"
   | "failed";
+
+/** Stored call status: in progress, or how it ended */
+export type CallStatus = "ringing" | "connected" | CallOutcome;
 
 /** ICE server config shared with clients on register */
 export interface IceServerConfig {
@@ -57,6 +76,10 @@ export interface CallSession {
   calleeSocketId: string;
   state: CallState;
   createdAt: number;
+  /** Set when the callee picks up */
+  answeredAt?: number;
+  /** Set on the transition that ends the call; written to call history */
+  outcome?: CallOutcome;
   ringTimer?: ReturnType<typeof setTimeout>;
   /** Set once the call is accepted */
   bridge?: CallBridgeHandle | null;
@@ -81,6 +104,22 @@ export interface CallRecordingItem {
   peerName: string;
   startedAt: number;
   endedAt: number | null;
+  files: RecordingInfo["files"];
+}
+
+/** One entry of GET /api/calls: every call attempt, with its recording if any */
+export interface CallHistoryItem {
+  callId: string;
+  role: CallRole;
+  /** The other participant, for "call back" */
+  peerId: string;
+  peerName: string;
+  status: CallStatus;
+  /** When the call started ringing (answer time for calls saved before history existed) */
+  startedAt: number;
+  answeredAt: number | null;
+  endedAt: number | null;
+  /** Empty when there is no recording */
   files: RecordingInfo["files"];
 }
 

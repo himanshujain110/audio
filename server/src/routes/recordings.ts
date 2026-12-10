@@ -1,6 +1,6 @@
-import express, { type NextFunction, type Request, type Response } from "express";
+import express from "express";
 import { config } from "../config.js";
-import { getUserByToken, type PublicUser } from "../services/authService.js";
+import { requireAuth, type AuthedRequest } from "../middleware/requireAuth.js";
 import { listCallsForUser } from "../services/callRecords.js";
 import {
   isPlayableFileName,
@@ -13,38 +13,6 @@ import type { CallRecordingItem } from "../types/call.js";
 /** How many of the user's most recent calls the list returns. */
 const LIST_LIMIT = 50;
 
-type AuthedRequest = Request & { user?: PublicUser };
-
-function bearerToken(req: Request): string | null {
-  const header = req.get("authorization") ?? "";
-  const match = /^Bearer\s+(\S+)$/i.exec(header);
-  return match?.[1] ?? null;
-}
-
-async function requireAuth(
-  req: AuthedRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  const token = bearerToken(req);
-  if (!token) {
-    res.status(401).json({ error: "Sign in required" });
-    return;
-  }
-  try {
-    const user = await getUserByToken(token);
-    if (!user) {
-      res.status(401).json({ error: "Session expired. Sign in again." });
-      return;
-    }
-    req.user = user;
-    next();
-  } catch (err) {
-    console.error("[api] session lookup failed", err);
-    res.status(500).json({ error: "Could not verify session" });
-  }
-}
-
 export function createRecordingsRouter(storage: StorageService) {
   const router = express.Router();
 
@@ -52,7 +20,9 @@ export function createRecordingsRouter(storage: StorageService) {
   router.get("/", requireAuth, async (req: AuthedRequest, res) => {
     const user = req.user!;
     try {
-      const calls = await listCallsForUser(user.id, LIST_LIMIT);
+      const calls = await listCallsForUser(user.id, LIST_LIMIT, {
+        answeredOnly: true,
+      });
       const items = await Promise.all(
         calls.map(async (call): Promise<CallRecordingItem | null> => {
           const recording = await storage.getRecording(call.callId);
@@ -62,7 +32,8 @@ export function createRecordingsRouter(storage: StorageService) {
             callId: call.callId,
             role: isCaller ? "caller" : "callee",
             peerName: isCaller ? call.calleeName : call.callerName,
-            startedAt: call.startedAt.getTime(),
+            // Recording starts on answer, not when ringing began.
+            startedAt: (call.answeredAt ?? call.startedAt).getTime(),
             endedAt: call.endedAt ? call.endedAt.getTime() : null,
             files: recording.files,
           };
