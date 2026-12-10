@@ -33,6 +33,11 @@ export interface AppConfig {
   mongoUri: string;
   /** Database name on the cluster. Defaults to "audio". */
   mongoDbName: string;
+  /**
+   * Express "trust proxy" setting, so req.ip is the real client behind a
+   * reverse proxy. false = connect directly (default).
+   */
+  trustProxy: boolean | number | string;
   /** A session expires after this long without use (sliding) */
   sessionIdleTtlMs: number;
   /** A session never lives longer than this from sign-in */
@@ -66,6 +71,13 @@ function positiveDays(name: string, fallback: number): number {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+function parseTrustProxy(raw: string | undefined): boolean | number | string {
+  if (raw === undefined || raw === "false") return false;
+  if (raw === "true") return true;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw; // e.g. "loopback" or "10.0.0.0/8, 127.0.0.1"
+}
 
 function parseStorageMode(raw: string): StorageMode {
   if (raw === "local" || raw === "s3") return raw;
@@ -165,6 +177,7 @@ function loadConfig(): AppConfig {
     iceServers: buildIceServers(stunUrl, turnUrl, turnUsername, turnPassword),
     mongoUri,
     mongoDbName,
+    trustProxy: parseTrustProxy(optionalEnv("TRUST_PROXY")),
     sessionIdleTtlMs,
     sessionMaxTtlMs,
     recordingUrlSecret: optionalEnv("RECORDING_URL_SECRET"),

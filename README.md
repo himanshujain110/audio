@@ -88,6 +88,7 @@ See `server/.env.example`:
 |---|---|---|
 | `PORT` | `3000` | HTTP + Socket.io |
 | `STORAGE_MODE` | `local` | `local` or `s3` |
+| `TRUST_PROXY` | _(off)_ | Set to the number of proxy hops (e.g. `1`) behind nginx / a load balancer, so rate limits see real client IPs |
 | `SESSION_IDLE_DAYS` | `7` | Sign-in expires after this many days without use (renewed on use) |
 | `SESSION_MAX_DAYS` | `30` | Sign-in never lasts longer than this, even if used every day |
 | `RECORDING_URL_SECRET` | _(random per start)_ | Signs local playback URLs. Set it so links survive a restart |
@@ -111,6 +112,8 @@ See `server/.env.example`:
 | `GET` | `/health` | `{ status, onlineUsers, activeCalls, storageMode }` |
 | `GET` | `/api/recordings` | **Auth required** (`Authorization: Bearer <token>`). The signed-in user's own calls (last 50) with playback URLs |
 | `GET` | `/api/recordings/:callId/:file` | Local mode only. Plays a file via the signed URL from the list (expires after 15 min) |
+
+Sign-in is rate limited (HTTP 429 when exceeded): 5 failed logins per account per 15 min, 20 login attempts per IP per 15 min, 5 sign-ups per IP per hour. Counters are in memory, per server process.
 
 Recordings are private: only the two people on a call can list or play it. Who was on each call is stored in the `calls` collection. Recordings made before this was added have no such record and are not listed.
 

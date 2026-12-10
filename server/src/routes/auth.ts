@@ -1,5 +1,10 @@
 import express from "express";
 import {
+  loginPerAccountLimiter,
+  loginPerIpLimiter,
+  registerPerIpLimiter,
+} from "../middleware/rateLimit.js";
+import {
   AuthError,
   loginUser,
   registerUser,
@@ -7,7 +12,7 @@ import {
 
 export const authRouter = express.Router();
 
-authRouter.post("/register", async (req, res) => {
+authRouter.post("/register", registerPerIpLimiter, async (req, res) => {
   try {
     const result = await registerUser(req.body ?? {});
     res.status(201).json(result);
@@ -21,7 +26,7 @@ authRouter.post("/register", async (req, res) => {
   }
 });
 
-authRouter.post("/login", async (req, res) => {
+authRouter.post("/login", loginPerIpLimiter, loginPerAccountLimiter, async (req, res) => {
   try {
     const result = await loginUser(req.body ?? {});
     res.json(result);

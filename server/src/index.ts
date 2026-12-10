@@ -26,6 +26,8 @@ function ensureRecordingsDir(): void {
 ensureRecordingsDir();
 
 const app = express();
+// Rate limits key on req.ip; behind a proxy it must be the real client.
+app.set("trust proxy", config.trustProxy);
 const httpServer = http.createServer(app);
 
 const io = new Server<
