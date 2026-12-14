@@ -77,7 +77,7 @@ Open **two browser tabs**:
 
 1. **Signaling (Socket.io)** — presence, ringing, accept/reject/timeout (30s), SDP + ICE exchange  
 2. **Media bridge (werift)** — `callerPc` ↔ `calleePc`; RTP forwarded both ways  
-3. **Recording** — `caller.webm` + `callee.webm` during the call; after hangup, ffmpeg mixes `merged.webm`. On video calls each side's file holds voice and picture, and `merged.webm` puts the two pictures side by side (1280×480 VP8) with both voices mixed  
+3. **Recording** — `caller.webm` + `callee.webm` during the call; after hangup, ffmpeg mixes `merged.webm`. On video calls each side's file holds voice and picture, and `merged.webm` puts the two pictures side by side (1920×540 VP8) with both voices mixed  
 4. **Storage** — `STORAGE_MODE=local` keeps files on disk; `s3` uploads and deletes temp files  
 
 ## Environment
@@ -131,7 +131,7 @@ The list of who is online goes only to signed-in users, never to anonymous visit
 - **Placing**: *Video call* on Dial, the camera button next to a contact, or call back from a video call in Records. `call:initiate` takes `{ to, video: true }`; `call:ringing`, `call:incoming` and `call:accepted` carry `media: "audio" | "video"`.
 - **No camera?** The call still goes ahead with voice; the camera can be turned on later from the call screen (no renegotiation: the video slot is always offered).
 - **In call**: full-screen picture of the other person, self view in the corner, **Cam** (on/off) and **Flip** (front/back, shown when there are two cameras). Camera on/off is sent as `call:camera { callId, on }` so the other side shows a name instead of a black picture.
-- **Smoothness**: VP8 with NACK (lost packets are resent) and PLI (the bridge passes keyframe requests from a viewer, and from the recorder, to the camera), so a lost packet does not freeze the picture. Senders cap at 2.5 Mbps / 30 fps, trade sharpness and frame rate together ("balanced") when the link is tight, and send voice at high priority. Transport-wide CC is deliberately **not** negotiated: werift stamps arrival times in the JS event loop, which made Chrome's estimator throttle video to ~100 kbps even on localhost.
+- **Smoothness**: VP8 with NACK (lost packets are resent), PLI (the bridge passes keyframe requests from a viewer, and from the recorder, to the camera) and two temporal layers (`L1T2`: half the frames are ones nothing depends on, so a lost one costs a frame, not a freeze until the next keyframe). Voice is sent at high priority, with Opus in-band error correction (`useinbandfec=1`, added to the server's answer by the client, as werift leaves codec parameters out). On a lossy line the receiver plays a little later (`jitterBufferTarget` 200–600 ms) so resent packets arrive in time; back to the default after 20 s clean. Transport-wide CC is deliberately **not** negotiated: werift stamps arrival times in the JS event loop, which made Chrome's estimator throttle video to ~100 kbps even on localhost.
 - **Start bitrate**: without delay-based feedback Chrome starts video at 300 kbps and climbs a few percent a second. The client adds `x-google-start-bitrate` (70% of the measured upload, 300–1500 kbps) to the server's answer before applying it (werift's answer has no `a=fmtp` line of its own), so the picture is sharp within seconds.
 
 ## Internet requirements and network handling
@@ -140,16 +140,29 @@ The list of who is online goes only to signed-in users, never to anonymous visit
 
 | | Needs |
 |---|---|
-| Video call | ≥ 350 kbps download **and** upload, response time ≤ 800 ms (≥ 1 Mbps for a sharp picture) |
+| Video call | ≥ 150 kbps download **and** upload, response time ≤ 1 s. Slower lines start in a lighter quality step (below) |
 | Voice call | the server answers within 1.5 s |
 
 - **Caller too slow**: the video call is not placed. A sheet shows download / upload / response time and what video needs, with **Voice call instead**.
 - **Callee too slow**: the test runs while it rings; the call is answered as voice (`call:accept { video: false, reason: "network" }`), the server switches the whole call to voice (`call:accepted { media: "audio", downgraded }`, saved as a voice call), and both call screens say why. **Answer with voice only** does the same by choice.
 - **Offline / server unreachable**: no call is placed; the user is told.
 
+**Video quality steps.** A smaller, lighter picture plays smoothly where a big one would freeze, so the sender moves between steps:
+
+| Step | Picture | Max bitrate | Wants |
+|---|---|---|---|
+| HD | 720p, 30 fps | 2.5 Mbps | 1.2 Mbps |
+| SD | 540p, 30 fps | 1.2 Mbps | 600 kbps |
+| Low | 360p, 24 fps | 600 kbps | 300 kbps |
+| Data saver | 240p, 15 fps | 250 kbps | 150 kbps |
+
+The call starts at the step the measured upload carries (with 20% headroom). Trouble on either side for 4 s (loss above 4% on our upload or at the viewer, a weak uplink, or a very slow response) moves it down one step; a clean stretch (15 s, doubling up to 60 s when a step up does not hold) moves it up one. Heavy loss at the viewer cuts the bitrate at once, before the step change. Only at Data saver and still failing does video pause. Steps are applied with `scaleResolutionDownBy`, `maxFramerate` and `maxBitrate`; the indicator shows the current one ("Good connection · HD").
+
 **During every call** each side reads WebRTC stats every 2 s (loss both ways, round trip as a median of 3, the browser's uplink estimate once it has settled and the encoder is bandwidth-limited) and shows signal bars plus one plain message about whoever has the problem ("Your internet is slow…", "Your connection is unstable…", "Bob's internet is weak…", "Connection lost. Reconnecting…", "You're offline"). A level counts as weak only after two weak samples in a row.
 
-Each side sends its view to the other as `call:network { level, weak, recvKbps, loss, fps, videoPaused }`. The sender of video uses the viewer's report to set its bitrate (less on loss, +15% while clean), so a viewer on a slow line gets video their line can take. When a line cannot carry any picture (sender's uplink, or the viewer's downlink at the 150 kbps floor), video sending stops (`encodings[0].active = false`) so voice stays clear; it resumes automatically after the line has been healthy for 10 s (doubling each time, up to 2 min), or at once with **Try video**.
+Each side sends its view to the other as `call:network { level, weak, recvKbps, loss, fps, videoPaused }`; the sender of video steps by it, so a viewer on a slow line gets video their line can take. When even Data saver cannot get through, video sending stops (`encodings[0].active = false`) so voice stays clear; it resumes at Data saver after the line has been healthy for 10 s (doubling each time, up to 2 min), or at once with **Try video**.
+
+**Recordings on weak lines**: the recorder waits up to 1.5 s for resent packets (werift's default is 200 ms, after which a lost packet broke the recording until the next keyframe). The merge encodes at 1920×540 (two 960×540 tiles), 30 fps, VP8 `good` / cpu-used 4 at up to 2.5 Mbps, which takes about a quarter of the call's length after it ends.
 
 | Method | Path | Description |
 |---|---|---|

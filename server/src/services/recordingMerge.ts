@@ -74,10 +74,13 @@ function probeStreams(filePath: string): Promise<StreamInfo> {
   });
 }
 
-/** Each picture in the merged video: one tile, letterboxed to fit. */
-const TILE_W = 640;
-const TILE_H = 480;
-const MERGED_FPS = 24;
+/**
+ * Each picture in the merged video: one 16:9 tile (cameras send 16:9),
+ * fitted without stretching. Two tiles: 1920×540.
+ */
+const TILE_W = 960;
+const TILE_H = 540;
+const MERGED_FPS = 30;
 
 function tileFilter(input: number, label: string): string {
   return (
@@ -127,18 +130,27 @@ function videoMergeArgs(
   if (audioLabels.length) {
     args.push("-map", "[aout]", "-c:a", "libopus", "-b:a", "64k");
   }
-  // Realtime VP8: a long call merges in a fraction of its length.
+  // "good" quality VP8 (not "realtime"): a sharper recording, still
+  // merged in about a quarter of the call's length, after it ends.
   args.push(
     "-c:v",
     "libvpx",
     "-deadline",
-    "realtime",
+    "good",
     "-cpu-used",
-    "8",
+    "4",
     "-b:v",
-    videoLabels.length === 2 ? "1500k" : "1000k",
+    videoLabels.length === 2 ? "2500k" : "1500k",
+    "-crf",
+    "8",
+    "-qmin",
+    "4",
+    "-qmax",
+    "40",
     "-auto-alt-ref",
     "0",
+    "-threads",
+    "4",
     outPath,
   );
   return args;

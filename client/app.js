@@ -1359,11 +1359,30 @@
   // Video calls: camera, smooth sending, remote picture
   // ---------------------------------------------------------------------------
 
-  /** Most a camera may send: sharp 720p. The network monitor lowers it when a link cannot carry it. */
-  const VIDEO_MAX_BITRATE = 2_500_000;
-  /** Below this the picture is not worth its cost: video pauses instead. */
-  const VIDEO_MIN_BITRATE = 150_000;
+  /**
+   * Video quality steps. On a weak line a smaller, lighter picture plays
+   * smoothly where a big one would freeze and break up: the call moves down
+   * a step as soon as either side has trouble, and back up after a clean
+   * stretch. `needKbps` is the steady bandwidth a step wants.
+   */
+  const VIDEO_TIERS = [
+    { id: "hd", label: "HD", needKbps: 1200, height: 720, fps: 30, maxBps: 2_500_000 },
+    { id: "sd", label: "SD", needKbps: 600, height: 540, fps: 30, maxBps: 1_200_000 },
+    { id: "low", label: "Low", needKbps: 300, height: 360, fps: 24, maxBps: 600_000 },
+    { id: "min", label: "Data saver", needKbps: 150, height: 240, fps: 15, maxBps: 250_000 },
+  ];
+  const LOWEST_TIER = VIDEO_TIERS.length - 1;
+  const VIDEO_MAX_BITRATE = VIDEO_TIERS[0].maxBps;
+  /** The least a picture is sent at before video pauses instead. */
+  const VIDEO_MIN_BITRATE = 100_000;
   const VIDEO_MAX_FPS = 30;
+
+  /** Highest step a measured speed (kbps) carries with headroom. */
+  function tierForKbps(kbps) {
+    if (!Number.isFinite(kbps)) return 1;
+    const i = VIDEO_TIERS.findIndex((t) => kbps * 0.8 >= t.needKbps);
+    return i < 0 ? LOWEST_TIER : i;
+  }
 
   function cameraErrorMessage(err) {
     const name = err?.name || "";
@@ -1458,11 +1477,24 @@
     pc.addTransceiver(audioTrack || "audio", { direction: "sendrecv", streams });
 
     const videoTrack = localVideoTrack();
-    const tx = pc.addTransceiver(videoTrack || "video", {
-      direction: "sendrecv",
-      streams,
-      sendEncodings: [{ maxBitrate: VIDEO_MAX_BITRATE, maxFramerate: VIDEO_MAX_FPS }],
-    });
+    const encoding = { maxBitrate: VIDEO_MAX_BITRATE, maxFramerate: VIDEO_MAX_FPS };
+    let tx;
+    try {
+      // Two temporal layers: every other frame is one nothing else depends
+      // on, so losing its packets costs one frame, not a freeze until the
+      // next keyframe.
+      tx = pc.addTransceiver(videoTrack || "video", {
+        direction: "sendrecv",
+        streams,
+        sendEncodings: [{ ...encoding, scalabilityMode: "L1T2" }],
+      });
+    } catch {
+      tx = pc.addTransceiver(videoTrack || "video", {
+        direction: "sendrecv",
+        streams,
+        sendEncodings: [encoding],
+      });
+    }
 
     // The server forwards VP8 as is: offer it first.
     try {
@@ -1498,19 +1530,7 @@
     } catch (err) {
       console.warn("audio priority not set", err);
     }
-    try {
-      if (video) {
-        const params = video.getParameters();
-        params.degradationPreference = "balanced";
-        if (params.encodings?.length) {
-          params.encodings[0].maxBitrate = netMon.sendCap;
-          params.encodings[0].maxFramerate = VIDEO_MAX_FPS;
-        }
-        await video.setParameters(params);
-      }
-    } catch (err) {
-      console.warn("video sender tuning failed", err);
-    }
+    if (video) await applyVideoSettings();
   }
 
   function attachRemoteVideo(track) {
@@ -1622,6 +1642,7 @@
         }
         state.localStream?.addTrack(track);
         await senderFor("video")?.replaceTrack(track);
+        void applyVideoSettings(); // size step depends on this camera's resolution
         void updateFlipButton();
       } catch (err) {
         showToast(cameraErrorMessage(err), "bad");
@@ -1670,6 +1691,7 @@
       state.localStream?.removeTrack(current);
       state.localStream?.addTrack(track);
       await senderFor("video")?.replaceTrack(track);
+      void applyVideoSettings(); // size step depends on this camera's resolution
       paintLocalPreview();
     } catch (err) {
       console.warn("flip camera failed", err);
@@ -1689,9 +1711,10 @@
    * freeze and drag the voice down with it, so the call is offered as voice.
    */
   const NET_NEED = {
-    videoMinKbps: 350,
-    videoGoodKbps: 1000,
-    videoMaxRttMs: 800,
+    /** Enough for the lightest step (240p, 15 fps); below it, voice only */
+    videoMinKbps: 150,
+    videoGoodKbps: 1200,
+    videoMaxRttMs: 1000,
     voiceMaxRttMs: 1500,
   };
   const NET_CHECK_TTL_MS = 45_000;
@@ -1770,7 +1793,19 @@
     return (counted * 8) / ms; // bits per ms = kbps
   }
 
-  /** Upload speed in kbps: time to send minus one round trip. */
+  /**
+   * Upload speed in kbps. A small upload first: if even that does not finish
+   * in time, the line is slower than `bytes / time` and that bound is what
+   * is reported (a big upload cut short would only say "slower than a speed
+   * video would accept"). If it is quick, a bigger one measures it properly.
+   */
+  async function measureUploadSpeed(rttMs) {
+    const small = await measureUp(40 * 1024, 2500, rttMs);
+    if (!small.done || small.ms > 800) return small.kbps;
+    return (await measureUp(192 * 1024, 4000, rttMs)).kbps;
+  }
+
+  /** One upload: kbps (time to send minus one round trip), and whether it finished. */
   async function measureUp(bytes, timeboxMs, rttMs) {
     const body = new Uint8Array(bytes);
     for (let i = 0; i < bytes; i += 65536) {
@@ -1792,12 +1827,12 @@
     } catch (err) {
       if (err?.name !== "AbortError") throw err;
       // Not all of it went in the time allowed: slower than this.
-      return ((bytes * 8) / timeboxMs) * 0.8;
+      return { done: false, ms: timeboxMs, kbps: ((bytes * 8) / timeboxMs) * 0.8 };
     } finally {
       clearTimeout(timer);
     }
     const ms = Math.max(1, performance.now() - t0 - (rttMs || 0));
-    return (bytes * 8) / ms;
+    return { done: true, ms, kbps: (bytes * 8) / ms };
   }
 
   /**
@@ -1805,9 +1840,11 @@
    * test (a few seconds at most). Voice: only that the server answers in time.
    */
   async function checkNetwork(video) {
+    // Reuse a recent good result; a bad one is tested again (the line may have recovered).
     if (
       lastNetCheck &&
       lastNetCheck.video === video &&
+      lastNetCheck.result.ok &&
       Date.now() - lastNetCheck.at < NET_CHECK_TTL_MS
     ) {
       return lastNetCheck.result;
@@ -1838,7 +1875,7 @@
     }
     try {
       result.downKbps = await measureDown(320 * 1024, 2500);
-      result.upKbps = await measureUp(192 * 1024, 4000, result.rttMs);
+      result.upKbps = await measureUploadSpeed(result.rttMs);
     } catch (err) {
       console.warn("speed test failed", err);
       result.reason = "unreachable";
@@ -1941,44 +1978,59 @@
     state.cameraOn = false;
   }
 
-  /**
-   * Chrome starts video at 300 kbps and, without delay-based feedback from
-   * the server, climbs only a few percent a second: a soft picture for the
-   * first half minute. Tell it where to start (from the speed just measured)
-   * through the answer's codec line, which the server leaves without one.
-   */
-  function withStartBitrate(sdp) {
-    if (state.media !== "video") return sdp;
-    const up = lastNetCheck?.result?.upKbps;
-    const start = Math.round(
-      Number.isFinite(up) ? Math.min(1500, Math.max(300, up * 0.7)) : 800,
-    );
+  /** Adds `params` to the a=fmtp line of every `codec` payload type in the `kind` section. */
+  function addFmtp(sdp, kind, codec, params) {
     const lines = sdp.split("\r\n");
-    let inVideo = false;
-    const vp8 = new Set();
+    const pts = new Set();
+    let section = "";
     for (const line of lines) {
-      if (line.startsWith("m=")) inVideo = line.startsWith("m=video");
-      const m = inVideo && /^a=rtpmap:(\d+) VP8\//i.exec(line);
-      if (m) vp8.add(m[1]);
+      if (line.startsWith("m=")) section = line.slice(2, line.indexOf(" "));
+      const m = section === kind && /^a=rtpmap:(\d+) ([^/]+)\//.exec(line);
+      if (m && m[2].toLowerCase() === codec) pts.add(m[1]);
     }
-    if (!vp8.size) return sdp;
+    if (!pts.size) return sdp;
+    const keys = Object.keys(params);
+    const merge = (existing) => {
+      const kept = existing
+        .split(";")
+        .filter((kv) => kv && !keys.includes(kv.split("=")[0].trim()));
+      return [...kept, ...keys.map((k) => `${k}=${params[k]}`)].join(";");
+    };
     const out = [];
-    const hasFmtp = new Set();
     for (const line of lines) {
       const f = /^a=fmtp:(\d+) (.*)$/.exec(line);
-      if (f && vp8.has(f[1])) {
-        hasFmtp.add(f[1]);
-        const rest = f[2].replace(/;?x-google-start-bitrate=\d+/g, "");
-        out.push(`a=fmtp:${f[1]} ${rest ? `${rest};` : ""}x-google-start-bitrate=${start}`);
+      if (f && pts.has(f[1])) {
+        out.push(`a=fmtp:${f[1]} ${merge(f[2])}`);
         continue;
       }
       out.push(line);
-      const r = /^a=rtpmap:(\d+) VP8\//i.exec(line);
-      if (r && vp8.has(r[1]) && !sdp.includes(`a=fmtp:${r[1]} `)) {
-        out.push(`a=fmtp:${r[1]} x-google-start-bitrate=${start}`);
+      const r = /^a=rtpmap:(\d+) /.exec(line);
+      if (r && pts.has(r[1]) && !sdp.includes(`a=fmtp:${r[1]} `)) {
+        out.push(`a=fmtp:${r[1]} ${merge("")}`);
       }
     }
     return out.join("\r\n");
+  }
+
+  /**
+   * The server's answer carries no codec parameters (werift leaves them
+   * out), so add the ones that make weak lines bearable:
+   * - Opus in-band error correction: a lost voice packet is rebuilt from
+   *   the next one instead of a click or gap.
+   * - Where Chrome starts video: from the speed just measured, instead of
+   *   300 kbps and a slow climb (a soft picture for half a minute).
+   */
+  function mungeAnswer(sdp) {
+    let out = addFmtp(sdp, "audio", "opus", { minptime: 10, useinbandfec: 1 });
+    if (state.media === "video") {
+      const tier = VIDEO_TIERS[netMon.tierIdx] || VIDEO_TIERS[1];
+      const up = lastNetCheck?.result?.upKbps;
+      const start = Math.round(
+        Math.min(tier.maxBps / 1000, Number.isFinite(up) ? Math.max(150, up * 0.7) : 800),
+      );
+      out = addFmtp(out, "video", "vp8", { "x-google-start-bitrate": start });
+    }
+    return out;
   }
 
   // ----- During the call -----
@@ -1995,8 +2047,19 @@
       /** Latest report from the other side */
       peer: null,
       peerBadReports: 0,
-      /** Bitrate cap for this camera, set from how the other side receives it */
-      sendCap: VIDEO_MAX_BITRATE,
+      /** Bitrate cap inside the current step, cut at once when the other side loses packets */
+      sendCap: Infinity,
+      /** Current video quality step (index into VIDEO_TIERS) */
+      tierIdx: tierForKbps(lastNetCheck?.result?.upKbps),
+      troubleCount: 0,
+      cleanSince: 0,
+      stepUpWaitMs: 15_000,
+      lastStepUpAt: 0,
+      /** Receive buffer target (ms) while the line is lossy; null: browser default */
+      jbTarget: null,
+      jbCleanSince: 0,
+      /** setParameters calls in order, so none works from stale parameters */
+      applying: Promise.resolve(),
       /** Video stopped to keep voice clear: "up" (our line) or "peer" (theirs) */
       paused: null,
       badSamples: 0,
@@ -2145,7 +2208,8 @@
               ? "down"
               : "both"; // slow responses: both ways suffer
 
-    if (video) managePause(upLevel, delayLevel);
+    tuneReceivers(pc, downLoss, rtts[Math.floor(rtts.length / 2)]);
+    if (video) manageQuality({ upLevel, delayLevel, upLoss, availOut });
 
     socket.emit("call:network", {
       callId: state.callId,
@@ -2160,17 +2224,114 @@
   }
 
   /**
-   * Too little uplink for any picture: stop sending video so voice stays
-   * clear, and bring it back once the line has been healthy for a while
-   * (waiting longer each time it has to stop again).
+   * Writes the current step (size, frame rate, bitrate) and pause state to
+   * the video sender. Calls run one after another.
    */
-  function managePause(upLevel, delayLevel) {
-    const ourSideBad = upLevel === "bad" || delayLevel === "bad";
-    if (!netMon.paused) {
-      netMon.badSamples = ourSideBad ? netMon.badSamples + 1 : 0;
-      if (netMon.badSamples >= 3 && state.cameraOn && localVideoTrack()) void pauseVideo("up");
+  function applyVideoSettings() {
+    netMon.applying = netMon.applying.then(async () => {
+      const sender = senderFor("video");
+      if (!sender || state.media !== "video") return;
+      const tier = VIDEO_TIERS[netMon.tierIdx];
+      const settings = sender.track?.getSettings?.() || {};
+      const shortSide = Math.min(settings.width || 1280, settings.height || 720);
+      const params = sender.getParameters();
+      if (!params.encodings?.length) return;
+      const enc = params.encodings[0];
+      enc.active = !netMon.paused;
+      enc.maxBitrate = Math.round(
+        Math.max(VIDEO_MIN_BITRATE, Math.min(tier.maxBps, netMon.sendCap)),
+      );
+      enc.maxFramerate = tier.fps;
+      enc.scaleResolutionDownBy = Math.max(1, shortSide / tier.height);
+      params.degradationPreference = "balanced";
+      try {
+        await sender.setParameters(params);
+      } catch (err) {
+        console.warn("video settings not applied", err);
+      }
+    });
+    return netMon.applying;
+  }
+
+  function setTier(idx, why) {
+    const next = Math.min(LOWEST_TIER, Math.max(0, idx));
+    if (next === netMon.tierIdx) return;
+    const down = next > netMon.tierIdx;
+    if (down && Date.now() - netMon.lastStepUpAt < 20_000) {
+      // The step up did not hold: wait longer before trying again.
+      netMon.stepUpWaitMs = Math.min(netMon.stepUpWaitMs * 2, 60_000);
+    }
+    if (!down) netMon.lastStepUpAt = Date.now();
+    netMon.tierIdx = next;
+    netMon.sendCap = Infinity;
+    netMon.troubleCount = 0;
+    netMon.cleanSince = 0;
+    if (down) {
+      const peer = state.peerId || "The other person";
+      netMon.notice = {
+        text:
+          why === "peer"
+            ? `${peer}'s internet is slow, so your video is sent in lower quality to stay smooth.`
+            : "Your internet is slow, so video switched to lower quality to stay smooth.",
+        until: Date.now() + 6000,
+      };
+    }
+    void applyVideoSettings();
+    renderNetwork();
+  }
+
+  /**
+   * Every sample: trouble on either side for 4 s steps the picture down (and
+   * at the lowest step, pauses it so voice stays clear); a clean stretch
+   * steps it back up.
+   */
+  function manageQuality({ upLevel, delayLevel, upLoss, availOut }) {
+    if (!state.cameraOn || !localVideoTrack()) return;
+    const peer = netMon.peer && Date.now() - netMon.peer.at < 7000 ? netMon.peer : null;
+    const peerLoss = Number(peer?.loss) || 0;
+    const peerTrouble = peerLoss > 0.04;
+    const ourTrouble = upLoss > 0.04 || levelRank(upLevel) >= 2 || delayLevel === "bad";
+
+    if (netMon.paused) {
+      manageResume(upLevel, delayLevel);
       return;
     }
+
+    if (ourTrouble || peerTrouble) {
+      netMon.cleanSince = 0;
+      netMon.troubleCount += 1;
+      if (netMon.troubleCount < 2) return;
+      if (netMon.tierIdx < LOWEST_TIER) {
+        setTier(netMon.tierIdx + 1, ourTrouble ? "up" : "peer");
+        return;
+      }
+      // Already at the lowest step and still losing: stop the picture.
+      const ourBad = upLevel === "bad" || delayLevel === "bad";
+      const theirBad = peer?.level === "bad" || peerLoss > 0.15;
+      if (netMon.troubleCount >= 3 && (ourBad || theirBad)) {
+        void pauseVideo(ourBad ? "up" : "peer");
+      }
+      return;
+    }
+
+    netMon.troubleCount = 0;
+    if (netMon.tierIdx === 0) return;
+    const clean =
+      upLoss < 0.01 &&
+      peerLoss < 0.01 &&
+      levelRank(delayLevel) <= 1 &&
+      (!Number.isFinite(availOut) ||
+        availOut >= VIDEO_TIERS[netMon.tierIdx - 1].needKbps * 1000 * 1.2);
+    if (!clean) {
+      netMon.cleanSince = 0;
+      return;
+    }
+    netMon.cleanSince ||= Date.now();
+    if (Date.now() - netMon.cleanSince >= netMon.stepUpWaitMs) setTier(netMon.tierIdx - 1, "");
+  }
+
+  /** Paused for our own line: back (at the lowest step) once it has been healthy a while. */
+  function manageResume(upLevel, delayLevel) {
     if (netMon.paused !== "up") return;
     const healthy = levelRank(upLevel) <= 1 && levelRank(delayLevel) <= 1;
     if (!healthy) {
@@ -2181,26 +2342,12 @@
     if (Date.now() - netMon.goodSince >= netMon.resumeAfterMs) void resumeVideo();
   }
 
-  async function setVideoSending(active) {
-    const sender = senderFor("video");
-    if (!sender) return;
-    try {
-      const params = sender.getParameters();
-      if (!params.encodings?.length) return;
-      params.encodings[0].active = active;
-      if (active) params.encodings[0].maxBitrate = Math.round(netMon.sendCap);
-      await sender.setParameters(params);
-    } catch (err) {
-      console.warn("could not switch video sending", err);
-    }
-  }
-
   async function pauseVideo(reason) {
     if (netMon.paused || state.media !== "video") return;
     netMon.paused = reason;
     netMon.goodSince = 0;
-    netMon.badSamples = 0;
-    await setVideoSending(false);
+    netMon.troubleCount = 0;
+    await applyVideoSettings();
     renderNetwork();
   }
 
@@ -2210,37 +2357,25 @@
     netMon.paused = null;
     netMon.goodSince = 0;
     netMon.peerBadReports = 0;
-    // Start modestly and climb, rather than flood a line that just recovered.
-    netMon.sendCap = Math.max(VIDEO_MIN_BITRATE * 2, Math.min(netMon.sendCap, 600_000));
+    netMon.troubleCount = 0;
+    netMon.cleanSince = 0;
+    // Back at the lightest step; it climbs again once the line holds.
+    netMon.tierIdx = LOWEST_TIER;
+    netMon.sendCap = Infinity;
     if (wasUp && !manual) netMon.resumeAfterMs = Math.min(netMon.resumeAfterMs * 2, 120_000);
-    await setVideoSending(true);
+    await applyVideoSettings();
     renderNetwork();
   }
 
-  async function applyVideoCap(bps) {
-    const sender = senderFor("video");
-    if (!sender) return;
-    try {
-      const params = sender.getParameters();
-      if (!params.encodings?.length) return;
-      params.encodings[0].maxBitrate = Math.round(bps);
-      await sender.setParameters(params);
-    } catch (err) {
-      console.warn("could not set video bitrate", err);
-    }
-  }
-
   /**
-   * The other side reports how our video arrives. Loss there means we send
-   * more than their line takes: send less. Clean for a while: send more.
-   * Their line too slow even at the floor: pause our video for them.
+   * Heavy loss on the other side: cut the bitrate at once (the step change
+   * follows within seconds). Paused for them: resume once they report a
+   * clean line for a while.
    */
   function adaptToPeer(r) {
     if (state.media !== "video" || !state.cameraOn || !localVideoTrack()) return;
     const loss = Number(r.loss) || 0;
     const kbps = Number(r.recvKbps) || 0;
-    const theirsBad = r.level === "bad" && (r.weak === "down" || r.weak === "both");
-    netMon.peerBadReports = theirsBad ? netMon.peerBadReports + 1 : 0;
 
     if (netMon.paused === "peer") {
       if (r.level === "good" || r.level === "fair") {
@@ -2253,19 +2388,42 @@
     }
     if (netMon.paused) return;
 
-    let cap = netMon.sendCap;
-    if (loss > 0.08 && kbps > 0) cap = Math.min(cap, kbps * 1000 * 0.75);
-    else if (loss > 0.03 && kbps > 0) cap = Math.min(cap, kbps * 1000 * 0.9);
-    else if (loss < 0.015) cap *= 1.15;
-    cap = Math.min(VIDEO_MAX_BITRATE, Math.max(VIDEO_MIN_BITRATE, cap));
-
-    if (cap <= VIDEO_MIN_BITRATE && netMon.peerBadReports >= 3) {
-      void pauseVideo("peer");
-      return;
+    if (loss > 0.08 && kbps > 0) {
+      const cap = Math.max(VIDEO_MIN_BITRATE, kbps * 1000 * 0.8);
+      if (cap < netMon.sendCap * 0.95) {
+        netMon.sendCap = cap;
+        void applyVideoSettings();
+      }
     }
-    if (Math.abs(cap - netMon.sendCap) / netMon.sendCap >= 0.05) {
-      netMon.sendCap = cap;
-      void applyVideoCap(cap);
+  }
+
+  /**
+   * On a lossy line, play a little later so resent packets arrive in time
+   * and are shown, instead of a freeze. Back to the browser's default once
+   * the line has been clean for 20 s.
+   */
+  function tuneReceivers(pc, downLoss, rttMs) {
+    const lossy = downLoss > 0.01 || (Number.isFinite(rttMs) && rttMs > 250);
+    let target = netMon.jbTarget;
+    if (lossy) {
+      netMon.jbCleanSince = 0;
+      const want = Math.round(Math.min(600, Math.max(200, (rttMs || 100) * 1.5 + 100)));
+      target = Math.max(target || 0, want);
+    } else if (target != null) {
+      netMon.jbCleanSince ||= Date.now();
+      if (Date.now() - netMon.jbCleanSince >= 20_000) target = null;
+    }
+    if (target === netMon.jbTarget) return;
+    netMon.jbTarget = target;
+    for (const receiver of pc.getReceivers()) {
+      try {
+        if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = target;
+        else if ("playoutDelayHint" in receiver) {
+          receiver.playoutDelayHint = target == null ? null : target / 1000;
+        }
+      } catch {
+        /* not supported here */
+      }
     }
   }
 
@@ -2299,16 +2457,16 @@
     } else if (netMon.paused === "peer") {
       text = `${peer}'s internet is too slow for video, so your video is paused for them. Voice continues.`;
       action = "Try video";
+    } else if (netMon.notice && Date.now() < netMon.notice.until) {
+      text = netMon.notice.text;
     } else if (levelRank(netMon.level) >= 2 && (netMon.weak === "up" || netMon.weak === "both")) {
       text = video
-        ? "Your internet is slow. Video quality is lowered to keep the call smooth."
+        ? "Your internet is slow. Video is kept light so it stays smooth."
         : "Your internet is weak. Your voice may break up.";
     } else if (levelRank(netMon.level) >= 2 && netMon.weak === "down") {
       text = video
         ? `Your connection is unstable. ${peer}'s video may freeze.`
         : `Your connection is unstable. ${peer}'s voice may break up.`;
-    } else if (netMon.notice && Date.now() < netMon.notice.until) {
-      text = netMon.notice.text;
     } else if (peerFresh && netMon.peer.videoPaused && video) {
       text = `${peer}'s internet is slow, so their video is paused. Voice continues.`;
     } else if (levelRank(peerLevel) >= 2) {
@@ -2318,7 +2476,10 @@
     }
 
     els.netIndicator.dataset.level = level;
-    els.netIndicatorText.textContent = LEVEL_TEXT[level];
+    const sendingVideo = video && state.cameraOn && !netMon.paused && localVideoTrack();
+    els.netIndicatorText.textContent = sendingVideo
+      ? `${LEVEL_TEXT[level]} \u00b7 ${VIDEO_TIERS[netMon.tierIdx].label}`
+      : LEVEL_TEXT[level];
     els.netIndicator.title = peerFresh
       ? `You: ${LEVEL_TEXT[netMon.level].toLowerCase()} · ${peer}: ${LEVEL_TEXT[peerLevel].toLowerCase()}`
       : LEVEL_TEXT[level];
@@ -2462,7 +2623,7 @@
   socket.on("webrtc:answer", async ({ callId, sdp }) => {
     if (!state.pc || !isActiveCall(callId)) return;
     try {
-      await state.pc.setRemoteDescription({ type: "answer", sdp: withStartBitrate(sdp) });
+      await state.pc.setRemoteDescription({ type: "answer", sdp: mungeAnswer(sdp) });
       state.remoteDescriptionSet = true;
       await flushPendingIce(state.pc);
       void tuneSenders(state.pc);
@@ -3139,9 +3300,9 @@
       }
       return;
     }
-    if (video && net.level === "fair") {
+    if (video && tierForKbps(net.upKbps) >= 2) {
       showToast(
-        `Your internet is a bit slow (${formatKbps(Math.min(net.downKbps, net.upKbps))}). Video may look softer.`,
+        `Your internet is slow (${formatKbps(Math.min(net.downKbps, net.upKbps))}), so video starts in ${VIDEO_TIERS[tierForKbps(net.upKbps)].label.toLowerCase()} quality to stay smooth.`,
         "warn",
       );
     }

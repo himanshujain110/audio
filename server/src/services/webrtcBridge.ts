@@ -429,6 +429,11 @@ export class CallBridge {
               width: 1280,
               height: 720,
               lipsync: { startTimeout: 3_000 },
+              // A file is not live: wait up to 1.5 s for packets the bridge
+              // asked the browser to resend (NACK). With the default 200 ms,
+              // on a slow line a resent packet came too late and the
+              // recording broke up until the next keyframe.
+              jitterBuffer: { latency: 1_500 },
             }
           : {}),
       });
