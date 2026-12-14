@@ -36,6 +36,9 @@ export type CallOutcome =
 /** Stored call status: in progress, or how it ended */
 export type CallStatus = "ringing" | "connected" | CallOutcome;
 
+/** What a call carries: voice only, or voice and camera */
+export type CallMedia = "audio" | "video";
+
 /** ICE server config shared with clients on register */
 export interface IceServerConfig {
   urls: string | string[];
@@ -75,6 +78,8 @@ export interface CallSession {
   callerSocketId: string;
   calleeSocketId: string;
   state: CallState;
+  /** Voice only, or voice and camera; fixed when the call is placed */
+  media: CallMedia;
   createdAt: number;
   /** Set when the callee picks up */
   answeredAt?: number;
@@ -117,6 +122,8 @@ export interface CallHistoryItem {
   /** The other participant's current emoji profile picture, if any */
   peerAvatar: string | null;
   status: CallStatus;
+  /** Voice or video call (older calls: audio) */
+  media: CallMedia;
   /** When the call started ringing (answer time for calls saved before history existed) */
   startedAt: number;
   answeredAt: number | null;
@@ -135,10 +142,19 @@ export interface UserRegisterPayload {
 
 export interface CallInitiatePayload {
   to: string;
+  /** True for a video call; omitted or false for voice only */
+  video?: boolean;
 }
 
 export interface CallAcceptPayload {
   callId: string;
+  /**
+   * Video calls only: false answers with voice only (the callee's internet
+   * is too slow for video, or they chose to). The whole call becomes voice.
+   */
+  video?: boolean;
+  /** Why voice only: "choice" when the callee picked it, else their network */
+  reason?: CallDowngradeReason;
 }
 
 export interface CallRejectPayload {
@@ -147,6 +163,12 @@ export interface CallRejectPayload {
 
 export interface CallEndPayload {
   callId: string;
+}
+
+/** The sender turned their camera on or off during a video call */
+export interface CallCameraPayload {
+  callId: string;
+  on: boolean;
 }
 
 export interface WebrtcOfferPayload {
@@ -192,12 +214,14 @@ export interface CallRingingPayload {
   callId: string;
   to: string;
   toAvatar: string | null;
+  media: CallMedia;
 }
 
 export interface CallIncomingPayload {
   callId: string;
   from: string;
   fromAvatar: string | null;
+  media: CallMedia;
 }
 
 export interface CallBusyPayload {
@@ -208,8 +232,37 @@ export interface CallUnavailablePayload {
   to: string;
 }
 
+/** Why a video call was answered as a voice call */
+export type CallDowngradeReason = "network" | "choice";
+
 export interface CallAcceptedPayload {
   callId: string;
+  media: CallMedia;
+  /** Set when a video call was answered as voice only */
+  downgraded?: CallDowngradeReason;
+}
+
+/** Connection quality as one side of a call sees it */
+export type NetworkLevel = "good" | "fair" | "poor" | "bad";
+
+/**
+ * Each side's view of the call, sent every few seconds and relayed to the
+ * other. The sender of video uses the viewer's report to pick its bitrate,
+ * and both show who has the weak connection.
+ */
+export interface CallNetworkPayload {
+  callId: string;
+  level: NetworkLevel;
+  /** Which way is weak, as this side sees it */
+  weak?: "up" | "down" | "both" | null;
+  /** Video arriving at this side, kbps */
+  recvKbps?: number;
+  /** Share of incoming video packets lost lately, 0..1 */
+  loss?: number;
+  /** Incoming video frames per second */
+  fps?: number;
+  /** This side paused its own video to keep voice clear */
+  videoPaused?: boolean;
 }
 
 export interface CallRejectedPayload {
@@ -248,6 +301,10 @@ export interface ClientToServerEvents {
   "call:accept": (payload: CallAcceptPayload) => void;
   "call:reject": (payload: CallRejectPayload) => void;
   "call:end": (payload: CallEndPayload) => void;
+  "call:camera": (payload: CallCameraPayload) => void;
+  "call:network": (payload: CallNetworkPayload) => void;
+  /** Round-trip check before a call: the server just calls back */
+  "net:ping": (ack: () => void) => void;
   "webrtc:offer": (payload: WebrtcOfferPayload) => void;
   "webrtc:ice-candidate": (payload: WebrtcIceCandidatePayload) => void;
 }
@@ -265,6 +322,8 @@ export interface ServerToClientEvents {
   "call:rejected": (payload: CallRejectedPayload) => void;
   "call:timeout": (payload: CallTimeoutPayload) => void;
   "call:ended": (payload: CallEndedPayload) => void;
+  "call:camera": (payload: CallCameraPayload) => void;
+  "call:network": (payload: CallNetworkPayload) => void;
   "webrtc:answer": (payload: WebrtcAnswerPayload) => void;
   "webrtc:ice-candidate": (payload: WebrtcIceCandidateServerPayload) => void;
 }

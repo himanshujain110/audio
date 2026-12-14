@@ -46,6 +46,7 @@ export function createCallsRouter(storage: StorageService) {
             peerName: isCaller ? call.calleeName : call.callerName,
             peerAvatar: avatars.get(isCaller ? call.calleeId : call.callerId) ?? null,
             status: call.status,
+            media: call.media ?? "audio",
             startedAt: call.startedAt.getTime(),
             answeredAt: call.answeredAt ? call.answeredAt.getTime() : null,
             endedAt: call.endedAt ? call.endedAt.getTime() : null,

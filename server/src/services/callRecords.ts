@@ -1,6 +1,11 @@
 import { MongoServerError } from "mongodb";
 import { getDb } from "../db.js";
-import type { CallEndReason, CallOutcome, CallStatus } from "../types/call.js";
+import type {
+  CallEndReason,
+  CallMedia,
+  CallOutcome,
+  CallStatus,
+} from "../types/call.js";
 
 /**
  * Every call attempt, from ringing to how it ended. It is both the call
@@ -13,6 +18,8 @@ export interface CallRecordDoc {
   calleeId: string;
   callerName: string;
   calleeName: string;
+  /** Voice or video. Missing on calls saved before video calls: voice. */
+  media?: CallMedia;
   /** When ringing began. Records saved before call history: when it was answered. */
   startedAt: Date;
   answeredAt?: Date;
@@ -23,7 +30,13 @@ export interface CallRecordDoc {
 
 export type CallParticipants = Pick<
   CallRecordDoc,
-  "callId" | "callerId" | "calleeId" | "callerName" | "calleeName" | "startedAt"
+  | "callId"
+  | "callerId"
+  | "calleeId"
+  | "callerName"
+  | "calleeName"
+  | "media"
+  | "startedAt"
 >;
 
 function callsCollection() {
@@ -81,10 +94,12 @@ export async function recordCallRinging(doc: CallParticipants): Promise<void> {
 export async function recordCallAnswered(
   callId: string,
   answeredAt: Date,
+  media: CallMedia,
 ): Promise<void> {
+  // media: a video call answered voice only is saved as a voice call.
   await callsCollection().updateOne(
     { callId, status: "ringing" },
-    { $set: { status: "connected", answeredAt } },
+    { $set: { status: "connected", answeredAt, media } },
   );
 }
 
@@ -100,12 +115,13 @@ export async function recordCallEnded(
     endReason: CallEndReason;
   },
 ): Promise<void> {
-  const { answeredAt, endedAt, outcome, endReason, ...participants } = doc;
+  const { answeredAt, endedAt, outcome, endReason, media, ...participants } = doc;
   await callsCollection().updateOne(
     { callId: doc.callId },
     {
       $setOnInsert: participants,
       $set: {
+        ...(media ? { media } : {}),
         status: outcome,
         endReason,
         endedAt,

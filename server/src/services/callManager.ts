@@ -13,6 +13,7 @@ import {
 } from "./callRecords.js";
 import type {
   CallEndReason,
+  CallMedia,
   CallOutcome,
   CallRole,
   CallSession,
@@ -131,6 +132,11 @@ export class CallManager {
     socket.on("call:accept", (payload) => this.onAccept(socket, payload));
     socket.on("call:reject", (payload) => this.onReject(socket, payload));
     socket.on("call:end", (payload) => this.onEnd(socket, payload));
+    socket.on("call:camera", (payload) => this.onCamera(socket, payload));
+    socket.on("call:network", (payload) => this.onNetwork(socket, payload));
+    socket.on("net:ping", (ack) => {
+      if (typeof ack === "function") ack();
+    });
     socket.on("webrtc:offer", (payload) => this.onOffer(socket, payload));
     socket.on("webrtc:ice-candidate", (payload) =>
       this.onIceCandidate(socket, payload),
@@ -220,14 +226,14 @@ export class CallManager {
 
   private onInitiate(
     socket: AppSocket,
-    payload: { to?: unknown },
+    payload: { to?: unknown; video?: unknown },
   ): void {
     void this.initiateCall(socket, payload);
   }
 
   private async initiateCall(
     socket: AppSocket,
-    payload: { to?: unknown },
+    payload: { to?: unknown; video?: unknown },
   ): Promise<void> {
     const callerId = socket.data.userId;
     if (!callerId) {
@@ -299,6 +305,7 @@ export class CallManager {
     }
 
     const callId = randomUUID();
+    const media: CallMedia = payload?.video === true ? "video" : "audio";
     const session: CallSession = {
       callId,
       callerId,
@@ -306,6 +313,7 @@ export class CallManager {
       callerSocketId: socket.id,
       calleeSocketId,
       state: "ringing",
+      media,
       createdAt: Date.now(),
     };
 
@@ -326,20 +334,22 @@ export class CallManager {
       callId,
       to: target.name,
       toAvatar: this.displayAvatar(calleeId) ?? target.avatar,
+      media,
     });
     this.io.to(calleeSocketId).emit("call:incoming", {
       callId,
       from: this.displayName(callerId),
       fromAvatar: this.displayAvatar(callerId),
+      media,
     });
     this.broadcastOnlineUsers();
 
-    console.log(`[call] ${callId} ringing ${callerId} → ${calleeId}`);
+    console.log(`[call] ${callId} ringing (${media}) ${callerId} → ${calleeId}`);
   }
 
   private onAccept(
     socket: AppSocket,
-    payload: { callId?: unknown },
+    payload: { callId?: unknown; video?: unknown; reason?: unknown },
   ): void {
     const userId = socket.data.userId;
     if (!userId || !isNonEmptyString(payload?.callId)) return;
@@ -354,9 +364,22 @@ export class CallManager {
       session.ringTimer = undefined;
     }
 
+    // A video call answered "voice only" (the callee's internet is too slow
+    // for video, or they chose to) becomes a voice call for both: the bridge
+    // is built for it, so neither side sends or waits for a picture.
+    let downgraded: "network" | "choice" | undefined;
+    if (session.media === "video" && payload.video === false) {
+      session.media = "audio";
+      downgraded = payload.reason === "choice" ? "choice" : "network";
+    }
+
     session.state = "connected";
     session.answeredAt = Date.now();
-    void recordCallAnswered(session.callId, new Date(session.answeredAt)).catch(
+    void recordCallAnswered(
+      session.callId,
+      new Date(session.answeredAt),
+      session.media,
+    ).catch(
       (err: unknown) => {
         // Not fatal: the record is written in full when the call ends.
         console.error(`[call] could not mark call answered ${session.callId}`, err);
@@ -383,14 +406,16 @@ export class CallManager {
       (role, detail) => {
         this.failConnectedCall(session.callId, `${role}: ${detail}`);
       },
+      session.media,
     );
 
-    this.io.to(session.callerSocketId).emit("call:accepted", {
+    const accepted = {
       callId: session.callId,
-    });
-    this.io.to(session.calleeSocketId).emit("call:accepted", {
-      callId: session.callId,
-    });
+      media: session.media,
+      ...(downgraded ? { downgraded } : {}),
+    };
+    this.io.to(session.callerSocketId).emit("call:accepted", accepted);
+    this.io.to(session.calleeSocketId).emit("call:accepted", accepted);
 
     this.broadcastOnlineUsers();
     console.log(`[call] ${session.callId} accepted by ${userId}`);
@@ -457,6 +482,59 @@ export class CallManager {
 
     console.log(`[call] ${session.callId} ended by ${userId}`);
     void this.cleanupCall(session.callId, "hangup");
+  }
+
+  /** Tell the other person the camera went on or off, so they see a picture or a name. */
+  private onCamera(
+    socket: AppSocket,
+    payload: { callId?: unknown; on?: unknown },
+  ): void {
+    const userId = socket.data.userId;
+    if (!userId || !isNonEmptyString(payload?.callId)) return;
+    if (typeof payload.on !== "boolean") return;
+
+    const session = this.calls.get(payload.callId);
+    if (!session || session.state !== "connected" || session.media !== "video") return;
+    const role = this.roleFor(session, userId);
+    if (!role) return;
+
+    const otherSocketId =
+      role === "caller" ? session.calleeSocketId : session.callerSocketId;
+    this.io.to(otherSocketId).emit("call:camera", {
+      callId: session.callId,
+      on: payload.on,
+    });
+  }
+
+  /** Pass one side's view of the connection to the other side. */
+  private onNetwork(socket: AppSocket, payload: unknown): void {
+    const userId = socket.data.userId;
+    const p = payload as Record<string, unknown> | null;
+    if (!userId || !p || !isNonEmptyString(p.callId)) return;
+    const levels = ["good", "fair", "poor", "bad"] as const;
+    const level = levels.find((l) => l === p.level);
+    if (!level) return;
+
+    const session = this.calls.get(p.callId);
+    if (!session || session.state !== "connected") return;
+    const role = this.roleFor(session, userId);
+    if (!role) return;
+
+    // Relay only known fields, as plain bounded numbers.
+    const num = (v: unknown, max: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.min(Math.max(v, 0), max) : undefined;
+    const weak = p.weak === "up" || p.weak === "down" || p.weak === "both" ? p.weak : null;
+    const otherSocketId =
+      role === "caller" ? session.calleeSocketId : session.callerSocketId;
+    this.io.to(otherSocketId).emit("call:network", {
+      callId: session.callId,
+      level,
+      weak,
+      recvKbps: num(p.recvKbps, 100_000),
+      loss: num(p.loss, 1),
+      fps: num(p.fps, 120),
+      videoPaused: p.videoPaused === true,
+    });
   }
 
   private onRingTimeout(callId: string): void {
@@ -627,6 +705,7 @@ export class CallManager {
       calleeId: session.calleeId,
       callerName: this.displayName(session.callerId),
       calleeName: this.displayName(session.calleeId),
+      media: session.media,
       startedAt: new Date(session.createdAt),
     };
   }

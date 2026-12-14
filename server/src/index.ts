@@ -11,6 +11,7 @@ import { createProfileRouter } from "./routes/profile.js";
 import { createRecordingsRouter } from "./routes/recordings.js";
 import { ensureAuthCollections } from "./services/authService.js";
 import { ensureCallCollections } from "./services/callRecords.js";
+import { createNetworkRouter } from "./routes/network.js";
 import { CallManager } from "./services/callManager.js";
 import { createStorageService } from "./services/storageService.js";
 import type {
@@ -57,6 +58,8 @@ app.get("/health", (_req, res) => {
 });
 
 app.use("/api/auth", authRouter);
+// Speed test before video calls (not JSON: it reads raw bytes itself).
+app.use("/api/net", createNetworkRouter());
 app.use("/api/calls", createCallsRouter(storage));
 app.use("/api/profile", createProfileRouter(callManager));
 

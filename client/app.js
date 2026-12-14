@@ -77,6 +77,29 @@
     onlineEmpty: document.getElementById("onlineEmpty"),
     onlineList: document.getElementById("onlineList"),
     remoteAudio: document.getElementById("remoteAudio"),
+    videoCallBtn: document.getElementById("videoCallBtn"),
+    outgoingKind: document.getElementById("outgoingKind"),
+    inCallKind: document.getElementById("inCallKind"),
+    incomingKind: document.getElementById("incomingKind"),
+    incomingLabel: document.getElementById("incomingLabel"),
+    videoStage: document.getElementById("videoStage"),
+    remoteVideo: document.getElementById("remoteVideo"),
+    inCallLabel: document.getElementById("inCallLabel"),
+    localVideo: document.getElementById("localVideo"),
+    cameraBtn: document.getElementById("cameraBtn"),
+    flipBtn: document.getElementById("flipBtn"),
+    netIndicator: document.getElementById("netIndicator"),
+    netIndicatorText: document.getElementById("netIndicatorText"),
+    netWarning: document.getElementById("netWarning"),
+    netWarningText: document.getElementById("netWarningText"),
+    netWarningAction: document.getElementById("netWarningAction"),
+    netSheet: document.getElementById("netSheet"),
+    netSheetTitle: document.getElementById("netSheetTitle"),
+    netSheetText: document.getElementById("netSheetText"),
+    netSheetStats: document.getElementById("netSheetStats"),
+    netSheetCancel: document.getElementById("netSheetCancel"),
+    netSheetVoice: document.getElementById("netSheetVoice"),
+    pickupVoiceBtn: document.getElementById("pickupVoiceBtn"),
   };
 
   function initials(name) {
@@ -158,6 +181,14 @@
     /** This user's emoji profile picture, or null for initials */
     avatar: null,
     role: null,
+    /** "audio" or "video": what the current call carries */
+    media: "audio",
+    /** Whether this user is showing their camera (video calls) */
+    cameraOn: true,
+    /** Whether the other person says their camera is on */
+    remoteCameraOn: true,
+    /** Remote picture is arriving */
+    remoteVideoLive: false,
     muted: false,
     timerStartedAt: null,
     timerInterval: null,
@@ -251,6 +282,12 @@
   // UI helpers
   // ---------------------------------------------------------------------------
 
+  /** Voice and Video call buttons are busy together while a call starts. */
+  function setDialBusy(busy) {
+    els.callBtn.disabled = busy;
+    els.videoCallBtn.disabled = busy;
+  }
+
 
   function setCallStatus(text, kind = "") {
     els.callStatus.textContent = text || "";
@@ -260,7 +297,8 @@
     if (text && !QUIET_STATUS.test(text) && !dialStatusVisible()) showToast(text, kind);
   }
 
-  const QUIET_STATUS = /^(Ready to call|Checking microphone\u2026|Ringing\u2026|Calling .*\u2026)$/;
+  const QUIET_STATUS =
+    /^(Ready to call|Checking microphone\u2026|Checking camera and microphone\u2026|Ringing\u2026|Calling .*\u2026|Connected|Connecting (audio|video)\u2026)$/;
 
   function dialStatusVisible() {
     const overlayOpen =
@@ -339,8 +377,13 @@
     document.title = text ? `${text} \u00b7 Vaani` : BASE_TITLE;
   }
 
+  function callKindLabel() {
+    return state.media === "video" ? "Video call" : "Voice call";
+  }
+
   function showOutgoing(peerId) {
     setCallTitle(`Calling ${peerId}\u2026`);
+    els.outgoingKind.textContent = callKindLabel();
     els.outgoingPanel.hidden = false;
     els.inCallPanel.hidden = true;
     els.incomingBanner.hidden = true;
@@ -349,7 +392,10 @@
   }
 
   function showIncoming(from) {
-    setCallTitle(`\ud83d\udcde ${from} is calling\u2026`);
+    const video = state.media === "video";
+    setCallTitle(`${video ? "\ud83c\udfa5" : "\ud83d\udcde"} ${from} is calling\u2026`);
+    els.incomingKind.textContent = video ? "Video call" : "Incoming";
+    els.incomingLabel.textContent = video ? "Incoming Vaani video call" : "Incoming Vaani call";
     els.incomingFrom.textContent = from;
     els.incomingBanner.hidden = false;
     setAvatar(els.incomingAvatar, from, state.peerAvatar);
@@ -367,23 +413,32 @@
     els.outgoingPanel.hidden = true;
     els.inCallPanel.hidden = false;
     els.inCallPeer.textContent = peerId;
+    els.inCallKind.textContent = callKindLabel();
     setAvatar(els.inCallAvatar, peerId, state.peerAvatar);
     setMuted(false);
+    if (state.media === "video") showVideoStage();
     startTimer();
     startMicMonitor();
+    startNetMonitor();
   }
 
   function resetCallUi(statusText = "", kind = "") {
     setCallTitle("");
     stopMicMonitor();
+    stopNetMonitor();
+    state.callNotice = null;
+    els.pickupVoiceBtn.hidden = true;
+    state.incomingNetCheck = null;
     stopRingtone();
     stopTimer();
     hideIncoming();
     els.outgoingPanel.hidden = true;
     els.inCallPanel.hidden = true;
-    els.callBtn.disabled = false;
+    hideVideoStage();
+    setDialBusy(false);
     els.pickupBtn.disabled = false;
     setMuted(false);
+    state.media = "audio";
     state.callId = null;
     state.peerId = null;
     state.peerAvatar = null;
@@ -406,6 +461,7 @@
         state.pc.onicecandidate = null;
         state.pc.ontrack = null;
         state.pc.onconnectionstatechange = null;
+        state.pc.oniceconnectionstatechange = null;
         state.pc.close();
       } catch {
         /* ignore */
@@ -413,6 +469,8 @@
       state.pc = null;
     }
     els.remoteAudio.srcObject = null;
+    els.remoteVideo.srcObject = null;
+    state.remoteVideoLive = false;
   }
 
   function cleanupMedia() {
@@ -545,9 +603,7 @@
     const track = stream.getAudioTracks()[0];
     if (!track) return;
     track.enabled = !state.muted;
-    const sender = state.pc
-      ?.getSenders()
-      .find((s) => s.track === null || s.track?.kind === "audio");
+    const sender = senderFor("audio");
     if (sender) await sender.replaceTrack(track);
     startMicMonitor();
   }
@@ -678,7 +734,12 @@
       .some((t) => t.readyState === "live");
     if (live) return state.localStream;
 
-    stopLocalStream();
+    // A new microphone must not turn the camera off mid-call.
+    const keepVideo = (state.localStream?.getVideoTracks() || []).filter(
+      (t) => t.readyState === "live",
+    );
+    for (const t of state.localStream?.getAudioTracks() || []) t.stop();
+    state.localStream = keepVideo.length ? new MediaStream(keepVideo) : null;
 
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       throw Object.assign(new Error(micErrorMessage({})), {
@@ -702,6 +763,7 @@
     for (const constraints of attempts) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        for (const t of keepVideo) stream.addTrack(t);
         state.localStream = stream;
         return stream;
       } catch (err) {
@@ -776,7 +838,19 @@
           // Stay on Contacts: the call screen covers it, and it is still here after.
           void placeCall(userId, entry.name || "contact");
         });
-        li.append(callBtn);
+        const videoBtn = document.createElement("button");
+        videoBtn.type = "button";
+        videoBtn.className = "btn ghost compact icon-btn";
+        videoBtn.title = `Video call ${entry.name || "contact"}`;
+        videoBtn.setAttribute("aria-label", videoBtn.title);
+        videoBtn.innerHTML = ICONS.video;
+        videoBtn.addEventListener("click", () => {
+          void placeCall(userId, entry.name || "contact", true);
+        });
+        const actions = document.createElement("div");
+        actions.className = "online-actions";
+        actions.append(videoBtn, callBtn);
+        li.append(actions);
       } else if (busy) {
         const badge = document.createElement("span");
         badge.className = "busy-badge";
@@ -963,6 +1037,8 @@
     pause:
       '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/></svg>',
     wave: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    video:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6.5" width="12.5" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m15.5 10.5 5-3v9l-5-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   };
 
   const AVATAR_HUES = [172, 205, 260, 330, 28, 140, 190, 290];
@@ -1086,7 +1162,19 @@
     meta.append(timeEl, sizeEl);
     body.append(seek, meta);
 
-    const audio = document.createElement("audio");
+    // `audio` is whichever media element plays it: a video call gets a picture.
+    const isVideo = rec.media === "video";
+    const audio = document.createElement(isVideo ? "video" : "audio");
+    if (isVideo) {
+      audio.playsInline = true;
+      audio.className = "rec-video";
+      audio.title = "Double-click for full screen";
+      audio.addEventListener("dblclick", () => {
+        if (document.fullscreenElement) void document.exitFullscreen();
+        else void audio.requestFullscreen?.().catch(() => undefined);
+      });
+      wrap.classList.add("has-video");
+    }
     audio.preload = "none";
     audio.src = file.url;
     audio.controlsList?.add("nodownload");
@@ -1117,7 +1205,7 @@
     playBtn.addEventListener("click", () => {
       if (audio.paused) {
         // Only one recording plays at a time.
-        els.recordingsList.querySelectorAll("audio").forEach((other) => {
+        els.recordingsList.querySelectorAll("audio, video").forEach((other) => {
           if (other !== audio) other.pause();
         });
         wrap.classList.add("loading");
@@ -1136,6 +1224,7 @@
 
     audio.addEventListener("playing", () => {
       wrap.classList.remove("loading");
+      wrap.classList.add("started");
       setPlaying(true);
     });
     audio.addEventListener("pause", () => setPlaying(false));
@@ -1172,7 +1261,14 @@
     const sub = el("p", "call-sub");
     const dir = el("span", "call-dir");
     dir.innerHTML = outgoing ? ICONS.outgoing : ICONS.incoming;
-    sub.append(dir, el("span", "call-label", label));
+    sub.append(dir);
+    if (rec.media === "video") {
+      const cam = el("span", "call-kind");
+      cam.innerHTML = ICONS.video;
+      cam.title = "Video call";
+      sub.append(cam);
+    }
+    sub.append(el("span", "call-label", label));
     const duration = formatDuration(rec);
     if (duration && rec.status === "completed") {
       sub.append(el("span", "call-dot", "·"), el("span", "call-duration", duration));
@@ -1187,12 +1283,13 @@
     if (rec.peerId && rec.status !== "ringing" && rec.status !== "connected") {
       const backBtn = el("button", "call-back-btn");
       backBtn.type = "button";
-      backBtn.title = `Call ${name}`;
-      backBtn.setAttribute("aria-label", `Call back ${name}`);
-      backBtn.innerHTML = ICONS.phone;
+      const videoBack = rec.media === "video";
+      backBtn.title = `${videoBack ? "Video call" : "Call"} ${name}`;
+      backBtn.setAttribute("aria-label", `${videoBack ? "Video call" : "Call"} back ${name}`);
+      backBtn.innerHTML = videoBack ? ICONS.video : ICONS.phone;
       backBtn.disabled = Boolean(state.callId);
       backBtn.addEventListener("click", () => {
-        void placeCall(rec.peerId, rec.peerName || "contact");
+        void placeCall(rec.peerId, rec.peerName || "contact", videoBack);
       });
       side.append(backBtn);
     }
@@ -1258,6 +1355,998 @@
   // WebRTC
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // Video calls: camera, smooth sending, remote picture
+  // ---------------------------------------------------------------------------
+
+  /** Most a camera may send: sharp 720p. The network monitor lowers it when a link cannot carry it. */
+  const VIDEO_MAX_BITRATE = 2_500_000;
+  /** Below this the picture is not worth its cost: video pauses instead. */
+  const VIDEO_MIN_BITRATE = 150_000;
+  const VIDEO_MAX_FPS = 30;
+
+  function cameraErrorMessage(err) {
+    const name = err?.name || "";
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") return "No camera found";
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return "Camera is in use by another app";
+    }
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return "Camera blocked: allow it for this site to be seen";
+    }
+    return "Camera could not start";
+  }
+
+  /** One camera track. Asks for 720p at 30 fps and settles for less. */
+  async function getCamera(extra = {}) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw Object.assign(new Error("No camera access"), { name: "NotFoundError" });
+    }
+    const attempts = [
+      {
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: VIDEO_MAX_FPS, max: VIDEO_MAX_FPS },
+        ...extra,
+      },
+      { width: { ideal: 640 }, height: { ideal: 480 }, ...extra },
+      Object.keys(extra).length ? extra : true,
+    ];
+    let lastErr;
+    for (const video of attempts) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+        const track = stream.getVideoTracks()[0];
+        if (!track) continue;
+        return track;
+      } catch (err) {
+        lastErr = err;
+        const name = err?.name || "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "NotFoundError") {
+          break;
+        }
+      }
+    }
+    throw lastErr || new Error("Camera could not start");
+  }
+
+  /**
+   * Microphone, plus the camera on a video call. A camera that will not start
+   * does not stop the call: it goes ahead voice-first and the camera can be
+   * tried again from the call screen.
+   */
+  async function acquireCallMedia(video) {
+    const stream = await acquireMicrophone();
+    if (!video) {
+      state.cameraOn = false;
+      return stream;
+    }
+    if (stream.getVideoTracks().some((t) => t.readyState === "live")) {
+      state.cameraOn = true;
+      return stream;
+    }
+    try {
+      stream.addTrack(await getCamera({ facingMode: "user" }));
+      state.cameraOn = true;
+    } catch (err) {
+      console.warn("camera failed", err);
+      state.cameraOn = false;
+      showToast(`${cameraErrorMessage(err)}. The call continues with voice.`, "warn");
+    }
+    return stream;
+  }
+
+  function localVideoTrack() {
+    return state.localStream?.getVideoTracks().find((t) => t.readyState === "live") || null;
+  }
+
+  /** The sender for one kind, found by transceiver so an empty video sender is never mistaken for audio. */
+  function senderFor(kind) {
+    return (
+      state.pc?.getTransceivers().find((t) => t.receiver.track?.kind === kind)?.sender || null
+    );
+  }
+
+  /**
+   * Voice first, then picture, in one stream. The video slot is always
+   * offered (even without a camera) so the camera can join later without
+   * renegotiating.
+   */
+  function addVideoCallTracks(pc, stream) {
+    const streams = [stream];
+    const audioTrack = stream.getAudioTracks()[0];
+    pc.addTransceiver(audioTrack || "audio", { direction: "sendrecv", streams });
+
+    const videoTrack = localVideoTrack();
+    const tx = pc.addTransceiver(videoTrack || "video", {
+      direction: "sendrecv",
+      streams,
+      sendEncodings: [{ maxBitrate: VIDEO_MAX_BITRATE, maxFramerate: VIDEO_MAX_FPS }],
+    });
+
+    // The server forwards VP8 as is: offer it first.
+    try {
+      const caps = RTCRtpReceiver.getCapabilities?.("video");
+      if (caps && tx.setCodecPreferences) {
+        const vp8 = caps.codecs.filter((c) => /vp8/i.test(c.mimeType));
+        const rest = caps.codecs.filter((c) => !/vp8/i.test(c.mimeType));
+        if (vp8.length) tx.setCodecPreferences([...vp8, ...rest]);
+      }
+    } catch (err) {
+      console.warn("setCodecPreferences failed", err);
+    }
+  }
+
+  /**
+   * When the link is tight, give up a little sharpness and a little frame
+   * rate together ("balanced") rather than turning faces into blocks. Voice
+   * goes first on the wire so it never breaks up for video.
+   */
+  async function tuneSenders(pc) {
+    if (state.media !== "video" || pc !== state.pc) return;
+    const audio = senderFor("audio");
+    const video = senderFor("video");
+    try {
+      if (audio) {
+        const params = audio.getParameters();
+        if (params.encodings?.length) {
+          params.encodings[0].priority = "high";
+          params.encodings[0].networkPriority = "high";
+          await audio.setParameters(params);
+        }
+      }
+    } catch (err) {
+      console.warn("audio priority not set", err);
+    }
+    try {
+      if (video) {
+        const params = video.getParameters();
+        params.degradationPreference = "balanced";
+        if (params.encodings?.length) {
+          params.encodings[0].maxBitrate = netMon.sendCap;
+          params.encodings[0].maxFramerate = VIDEO_MAX_FPS;
+        }
+        await video.setParameters(params);
+      }
+    } catch (err) {
+      console.warn("video sender tuning failed", err);
+    }
+  }
+
+  function attachRemoteVideo(track) {
+    state.remoteVideoLive = false;
+    els.remoteVideo.muted = true; // voice plays through remoteAudio
+    els.remoteVideo.srcObject = new MediaStream([track]);
+    void els.remoteVideo.play().catch(() => undefined);
+    // `mute` here means no frames are arriving (weak connection), not a muted mic.
+    track.addEventListener("mute", () => {
+      state.remoteVideoLive = false;
+      updateRemoteVideoView();
+    });
+    track.addEventListener("unmute", updateRemoteVideoView);
+    updateRemoteVideoView();
+  }
+
+  for (const evt of ["loadeddata", "playing", "resize"]) {
+    els.remoteVideo.addEventListener(evt, () => {
+      if (els.remoteVideo.videoWidth > 0) {
+        state.remoteVideoLive = true;
+        updateRemoteVideoView();
+      }
+    });
+  }
+
+  /** Picture when there is one; otherwise their avatar and a plain note why. */
+  function updateRemoteVideoView() {
+    if (state.media !== "video") return;
+    const track = els.remoteVideo.srcObject?.getVideoTracks?.()[0];
+    const flowing = state.remoteVideoLive && track && !track.muted;
+    const peer = state.peerId || "They";
+    let note = "";
+    if (!state.remoteCameraOn) note = `${peer} turned their camera off`;
+    else if (netMon.peer?.videoPaused) note = `${peer}'s internet is slow: video paused`;
+    else if (!track) note = "Connecting video\u2026";
+    else if (!state.remoteVideoLive) note = "Waiting for video\u2026";
+    else if (track.muted) note = "Video paused: weak connection";
+    const showPicture = state.remoteCameraOn && flowing;
+    els.inCallPanel.classList.toggle("remote-video-on", Boolean(showPicture));
+    // While there is no picture, the label line says why.
+    els.inCallLabel.textContent = (!showPicture && note) || "In call";
+  }
+
+  function paintLocalPreview() {
+    const track = localVideoTrack();
+    const on = Boolean(track && state.cameraOn);
+    els.localVideo.hidden = !on;
+    if (on) {
+      if (els.localVideo.srcObject?.getVideoTracks?.()[0] !== track) {
+        els.localVideo.srcObject = new MediaStream([track]);
+      }
+      // Mirror the front camera only, like a mirror; the back camera shows the world as is.
+      const facing = track.getSettings?.().facingMode;
+      els.localVideo.classList.toggle("mirrored", facing !== "environment");
+      void els.localVideo.play().catch(() => undefined);
+    }
+    els.cameraBtn.setAttribute("aria-pressed", on ? "false" : "true");
+    els.cameraBtn.textContent = on ? "Cam" : "Cam off";
+    els.cameraBtn.title = on ? "Turn camera off" : "Turn camera on";
+  }
+
+  async function updateFlipButton() {
+    let cameras = 0;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      cameras = devices.filter((d) => d.kind === "videoinput").length;
+    } catch {
+      /* unknown: keep it hidden */
+    }
+    els.flipBtn.hidden = state.media !== "video" || cameras < 2;
+  }
+
+  function showVideoStage() {
+    state.remoteCameraOn = true;
+    els.inCallPanel.classList.add("video-mode");
+    els.videoStage.hidden = false;
+    els.cameraBtn.hidden = false;
+    paintLocalPreview();
+    updateRemoteVideoView();
+    void updateFlipButton();
+  }
+
+  function hideVideoStage() {
+    els.inCallPanel.classList.remove("video-mode", "remote-video-on");
+    els.videoStage.hidden = true;
+    els.cameraBtn.hidden = true;
+    els.flipBtn.hidden = true;
+    els.remoteVideo.srcObject = null;
+    els.localVideo.srcObject = null;
+    els.inCallLabel.textContent = "In call";
+    state.remoteCameraOn = true;
+    state.remoteVideoLive = false;
+  }
+
+  /**
+   * Camera off sends black frames (and the browser can switch the camera
+   * light off); the other side is told, so it shows a name, not a black box.
+   */
+  async function setCamera(on) {
+    if (state.media !== "video" || !state.callId) return;
+    let track = localVideoTrack();
+    if (on && !track) {
+      els.cameraBtn.disabled = true;
+      try {
+        track = await getCamera({ facingMode: "user" });
+        if (!state.callId) {
+          track.stop();
+          return;
+        }
+        state.localStream?.addTrack(track);
+        await senderFor("video")?.replaceTrack(track);
+        void updateFlipButton();
+      } catch (err) {
+        showToast(cameraErrorMessage(err), "bad");
+        return;
+      } finally {
+        els.cameraBtn.disabled = false;
+      }
+    }
+    if (track) track.enabled = on;
+    state.cameraOn = on && Boolean(track);
+    paintLocalPreview();
+    socket.emit("call:camera", { callId: state.callId, on: state.cameraOn });
+  }
+
+  /** Next camera (front/back on phones). Old one stops first: many phones cannot open two. */
+  async function flipCamera() {
+    const current = localVideoTrack();
+    if (!current || !state.callId) return;
+    els.flipBtn.disabled = true;
+    try {
+      const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
+        (d) => d.kind === "videoinput" && d.deviceId,
+      );
+      const currentId = current.getSettings?.().deviceId;
+      const at = devices.findIndex((d) => d.deviceId === currentId);
+      const next = devices[(at + 1) % devices.length];
+      const facing = current.getSettings?.().facingMode;
+      const want = next
+        ? { deviceId: { exact: next.deviceId } }
+        : { facingMode: facing === "environment" ? "user" : "environment" };
+
+      current.stop();
+      let track;
+      try {
+        track = await getCamera(want);
+      } catch (err) {
+        // Put the old camera back rather than leave them unseen.
+        track = await getCamera(currentId ? { deviceId: { exact: currentId } } : {});
+        showToast(cameraErrorMessage(err), "warn");
+      }
+      if (!state.callId) {
+        track.stop();
+        return;
+      }
+      track.enabled = state.cameraOn;
+      state.localStream?.removeTrack(current);
+      state.localStream?.addTrack(track);
+      await senderFor("video")?.replaceTrack(track);
+      paintLocalPreview();
+    } catch (err) {
+      console.warn("flip camera failed", err);
+      showToast(cameraErrorMessage(err), "bad");
+    } finally {
+      els.flipBtn.disabled = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internet: a check before video calls, and a watch during every call
+  // ---------------------------------------------------------------------------
+
+  /**
+   * What a video call needs, both ways, measured against the Vaani server
+   * (all call media goes through it). Below the minimum the picture would
+   * freeze and drag the voice down with it, so the call is offered as voice.
+   */
+  const NET_NEED = {
+    videoMinKbps: 350,
+    videoGoodKbps: 1000,
+    videoMaxRttMs: 800,
+    voiceMaxRttMs: 1500,
+  };
+  const NET_CHECK_TTL_MS = 45_000;
+  const LEVELS = ["good", "fair", "poor", "bad"];
+  const levelRank = (level) => Math.max(0, LEVELS.indexOf(level));
+  const worstLevel = (...levels) => LEVELS[Math.max(...levels.map(levelRank))];
+
+  let lastNetCheck = null;
+
+  function formatKbps(kbps) {
+    if (!Number.isFinite(kbps)) return "unknown";
+    if (kbps >= 1000) return `${(kbps / 1000).toFixed(kbps >= 10_000 ? 0 : 1)} Mbps`;
+    return `${Math.round(kbps)} kbps`;
+  }
+
+  /** Round trip to the server over the call's own socket, in ms (null: no answer). */
+  function socketPing(timeoutMs = 3000) {
+    return new Promise((resolve) => {
+      if (!socket.connected) {
+        resolve(null);
+        return;
+      }
+      const t0 = performance.now();
+      const timer = setTimeout(() => resolve(null), timeoutMs);
+      socket.emit("net:ping", () => {
+        clearTimeout(timer);
+        resolve(performance.now() - t0);
+      });
+    });
+  }
+
+  async function measureRtt() {
+    const samples = [];
+    for (let i = 0; i < 3; i += 1) {
+      const ms = await socketPing();
+      if (ms == null) return null;
+      samples.push(ms);
+    }
+    samples.sort((a, b) => a - b);
+    return samples[1];
+  }
+
+  /** Download speed in kbps, timed from the first byte so latency does not count. */
+  async function measureDown(bytes, timeboxMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeboxMs);
+    let first = 0;
+    let firstLen = 0;
+    let got = 0;
+    try {
+      const res = await fetch(`/api/net/down?bytes=${bytes}&t=${Date.now()}`, {
+        cache: "no-store",
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!first) {
+          first = performance.now();
+          firstLen = value.length;
+        }
+        got += value.length;
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!first) return 0;
+    const ms = Math.max(1, performance.now() - first);
+    const counted = got - firstLen;
+    // Arrived in one piece: faster than this test can tell.
+    if (counted <= 0) return NET_NEED.videoGoodKbps * 10;
+    return (counted * 8) / ms; // bits per ms = kbps
+  }
+
+  /** Upload speed in kbps: time to send minus one round trip. */
+  async function measureUp(bytes, timeboxMs, rttMs) {
+    const body = new Uint8Array(bytes);
+    for (let i = 0; i < bytes; i += 65536) {
+      crypto.getRandomValues(body.subarray(i, Math.min(bytes, i + 65536)));
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeboxMs);
+    const t0 = performance.now();
+    try {
+      const res = await fetch("/api/net/up", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body,
+        cache: "no-store",
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await res.json();
+    } catch (err) {
+      if (err?.name !== "AbortError") throw err;
+      // Not all of it went in the time allowed: slower than this.
+      return ((bytes * 8) / timeboxMs) * 0.8;
+    } finally {
+      clearTimeout(timer);
+    }
+    const ms = Math.max(1, performance.now() - t0 - (rttMs || 0));
+    return (bytes * 8) / ms;
+  }
+
+  /**
+   * Can this connection carry the call? Video: a short download and upload
+   * test (a few seconds at most). Voice: only that the server answers in time.
+   */
+  async function checkNetwork(video) {
+    if (
+      lastNetCheck &&
+      lastNetCheck.video === video &&
+      Date.now() - lastNetCheck.at < NET_CHECK_TTL_MS
+    ) {
+      return lastNetCheck.result;
+    }
+    const result = {
+      ok: false,
+      level: "bad",
+      reason: "",
+      rttMs: null,
+      downKbps: NaN,
+      upKbps: NaN,
+    };
+    if (navigator.onLine === false) {
+      result.reason = "offline";
+      return result;
+    }
+    result.rttMs = await measureRtt();
+    if (result.rttMs == null) {
+      result.reason = "unreachable";
+      return result;
+    }
+    if (!video) {
+      result.ok = result.rttMs <= NET_NEED.voiceMaxRttMs;
+      result.level = result.ok ? (result.rttMs > 500 ? "poor" : "good") : "bad";
+      result.reason = result.ok ? "" : "latency";
+      lastNetCheck = { at: Date.now(), video, result };
+      return result;
+    }
+    try {
+      result.downKbps = await measureDown(320 * 1024, 2500);
+      result.upKbps = await measureUp(192 * 1024, 4000, result.rttMs);
+    } catch (err) {
+      console.warn("speed test failed", err);
+      result.reason = "unreachable";
+      return result;
+    }
+    const slowest = Math.min(result.downKbps, result.upKbps);
+    if (result.rttMs > NET_NEED.videoMaxRttMs) {
+      result.reason = "latency";
+    } else if (slowest < NET_NEED.videoMinKbps) {
+      result.reason = result.upKbps < result.downKbps ? "upload" : "download";
+    } else {
+      result.ok = true;
+    }
+    result.level = !result.ok
+      ? "bad"
+      : slowest >= NET_NEED.videoGoodKbps && result.rttMs <= 300
+        ? "good"
+        : "fair";
+    lastNetCheck = { at: Date.now(), video, result };
+    return result;
+  }
+
+  function netProblemText(net) {
+    const need = `A video call needs at least ${formatKbps(NET_NEED.videoMinKbps)} each way; a voice call needs much less.`;
+    switch (net.reason) {
+      case "offline":
+        return "You're offline. Connect to Wi-Fi or mobile data and try again.";
+      case "unreachable":
+        return "Vaani can't be reached right now. Check your internet and try again.";
+      case "latency":
+        return `Your internet is responding too slowly (${Math.round(net.rttMs)} ms). Video would freeze, but a voice call can still work.`;
+      case "upload":
+        return `Your upload speed is only ${formatKbps(net.upKbps)}. ${need}`;
+      case "download":
+        return `Your download speed is only ${formatKbps(net.downKbps)}. ${need}`;
+      default:
+        return "Your internet can't carry a video call right now.";
+    }
+  }
+
+  let netSheetVoice = null;
+
+  /** Says why video can't start, with the numbers, and offers voice instead when voice can work. */
+  function showNetSheet(net, onVoice) {
+    const blocked = net.reason === "offline" || net.reason === "unreachable";
+    els.netSheetTitle.textContent = blocked
+      ? "No internet connection"
+      : "Your internet is too slow for video";
+    els.netSheetText.textContent = netProblemText(net);
+    els.netSheetStats.innerHTML = "";
+    if (!blocked) {
+      const rows = [
+        ["Download", formatKbps(net.downKbps)],
+        ["Upload", formatKbps(net.upKbps)],
+        ["Response time", net.rttMs == null ? "unknown" : `${Math.round(net.rttMs)} ms`],
+        ["Video needs", `${formatKbps(NET_NEED.videoMinKbps)} each way`],
+      ];
+      for (const [k, v] of rows) {
+        els.netSheetStats.append(el("dt", "", k), el("dd", "", v));
+      }
+    }
+    els.netSheetStats.hidden = blocked;
+    els.netSheetVoice.hidden = blocked || !onVoice;
+    netSheetVoice = onVoice;
+    hideToast();
+    els.netSheet.hidden = false;
+    (els.netSheetVoice.hidden ? els.netSheetCancel : els.netSheetVoice).focus();
+  }
+
+  function hideNetSheet() {
+    els.netSheet.hidden = true;
+    netSheetVoice = null;
+  }
+
+  /** Closing without calling: let go of the microphone too. */
+  function cancelNetSheet() {
+    hideNetSheet();
+    if (!state.callId) stopLocalStream();
+  }
+
+  els.netSheetCancel.addEventListener("click", cancelNetSheet);
+  els.netSheet.addEventListener("click", (event) => {
+    if (event.target === els.netSheet) cancelNetSheet();
+  });
+  els.netSheetVoice.addEventListener("click", () => {
+    const go = netSheetVoice;
+    hideNetSheet();
+    go?.();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.netSheet.hidden) cancelNetSheet();
+  });
+
+  /** Stops the camera: the call goes ahead as voice. */
+  function dropCamera() {
+    for (const t of state.localStream?.getVideoTracks() || []) {
+      t.stop();
+      state.localStream.removeTrack(t);
+    }
+    state.cameraOn = false;
+  }
+
+  /**
+   * Chrome starts video at 300 kbps and, without delay-based feedback from
+   * the server, climbs only a few percent a second: a soft picture for the
+   * first half minute. Tell it where to start (from the speed just measured)
+   * through the answer's codec line, which the server leaves without one.
+   */
+  function withStartBitrate(sdp) {
+    if (state.media !== "video") return sdp;
+    const up = lastNetCheck?.result?.upKbps;
+    const start = Math.round(
+      Number.isFinite(up) ? Math.min(1500, Math.max(300, up * 0.7)) : 800,
+    );
+    const lines = sdp.split("\r\n");
+    let inVideo = false;
+    const vp8 = new Set();
+    for (const line of lines) {
+      if (line.startsWith("m=")) inVideo = line.startsWith("m=video");
+      const m = inVideo && /^a=rtpmap:(\d+) VP8\//i.exec(line);
+      if (m) vp8.add(m[1]);
+    }
+    if (!vp8.size) return sdp;
+    const out = [];
+    const hasFmtp = new Set();
+    for (const line of lines) {
+      const f = /^a=fmtp:(\d+) (.*)$/.exec(line);
+      if (f && vp8.has(f[1])) {
+        hasFmtp.add(f[1]);
+        const rest = f[2].replace(/;?x-google-start-bitrate=\d+/g, "");
+        out.push(`a=fmtp:${f[1]} ${rest ? `${rest};` : ""}x-google-start-bitrate=${start}`);
+        continue;
+      }
+      out.push(line);
+      const r = /^a=rtpmap:(\d+) VP8\//i.exec(line);
+      if (r && vp8.has(r[1]) && !sdp.includes(`a=fmtp:${r[1]} `)) {
+        out.push(`a=fmtp:${r[1]} x-google-start-bitrate=${start}`);
+      }
+    }
+    return out.join("\r\n");
+  }
+
+  // ----- During the call -----
+
+  function freshNetMon() {
+    return {
+      timer: 0,
+      prev: new Map(),
+      prevAt: 0,
+      history: [],
+      rtts: [],
+      level: "good",
+      weak: null,
+      /** Latest report from the other side */
+      peer: null,
+      peerBadReports: 0,
+      /** Bitrate cap for this camera, set from how the other side receives it */
+      sendCap: VIDEO_MAX_BITRATE,
+      /** Video stopped to keep voice clear: "up" (our line) or "peer" (theirs) */
+      paused: null,
+      badSamples: 0,
+      goodSince: 0,
+      resumeAfterMs: 10_000,
+      iceState: "",
+      startedAt: Date.now(),
+      /** A message that stays a few seconds, e.g. why a video call became voice */
+      notice: null,
+    };
+  }
+
+  const netMon = freshNetMon();
+
+  /** The bandwidth estimate needs a few seconds to settle before it means anything. */
+  const ESTIMATE_SETTLE_MS = 10_000;
+
+  function startNetMonitor() {
+    clearInterval(netMon.timer);
+    Object.assign(netMon, freshNetMon());
+    netMon.timer = setInterval(() => void sampleNetwork(), 2000);
+    els.netIndicator.hidden = false;
+    renderNetwork();
+  }
+
+  function stopNetMonitor() {
+    clearInterval(netMon.timer);
+    Object.assign(netMon, freshNetMon());
+    els.netIndicator.hidden = true;
+    els.netWarning.hidden = true;
+  }
+
+  function lossLevel(loss) {
+    if (loss > 0.15) return "bad";
+    if (loss > 0.06) return "poor";
+    if (loss > 0.02) return "fair";
+    return "good";
+  }
+
+  function rttLevel(ms) {
+    if (!Number.isFinite(ms)) return "good";
+    if (ms > 1000) return "bad";
+    if (ms > 500) return "poor";
+    if (ms > 300) return "fair";
+    return "good";
+  }
+
+  /** Every 2 s: how well media leaves and arrives, judged as a person would hear and see it. */
+  async function sampleNetwork() {
+    const pc = state.pc;
+    if (!pc || !state.callId) return;
+    let report;
+    try {
+      report = await pc.getStats();
+    } catch {
+      return;
+    }
+    if (pc !== state.pc) return;
+
+    const video = state.media === "video";
+    const now = performance.now();
+    const dt = netMon.prevAt ? now - netMon.prevAt : 0;
+    let rttMs = NaN;
+    let availOut = NaN;
+    let upLoss = 0;
+    let limited = "";
+    const inbound = { lost: 0, got: 0, bytes: 0, fps: NaN };
+    const pairs = [];
+    let selectedPairId = "";
+    const watched = video ? "video" : "audio";
+
+    report.forEach((r) => {
+      if (r.type === "transport" && r.selectedCandidatePairId) {
+        selectedPairId = r.selectedCandidatePairId;
+      }
+      if (r.type === "candidate-pair") pairs.push(r);
+      if (r.type === "remote-inbound-rtp" && Number.isFinite(r.fractionLost)) {
+        upLoss = Math.max(upLoss, r.fractionLost);
+      }
+      if (r.type === "outbound-rtp" && r.kind === "video") {
+        limited = r.qualityLimitationReason || "";
+      }
+      if (r.type === "inbound-rtp" && r.kind === watched) {
+        const prev = netMon.prev.get(r.id);
+        if (prev && dt) {
+          inbound.lost += Math.max(0, (r.packetsLost || 0) - prev.packetsLost);
+          inbound.got += Math.max(0, (r.packetsReceived || 0) - prev.packetsReceived);
+          inbound.bytes += Math.max(0, (r.bytesReceived || 0) - prev.bytesReceived);
+        }
+        if (Number.isFinite(r.framesPerSecond)) inbound.fps = r.framesPerSecond;
+        netMon.prev.set(r.id, {
+          packetsLost: r.packetsLost || 0,
+          packetsReceived: r.packetsReceived || 0,
+          bytesReceived: r.bytesReceived || 0,
+        });
+      }
+    });
+    const pair =
+      pairs.find((p) => p.id === selectedPairId) ||
+      pairs.find((p) => p.nominated && p.state === "succeeded");
+    if (pair) {
+      if (Number.isFinite(pair.currentRoundTripTime)) rttMs = pair.currentRoundTripTime * 1000;
+      if (Number.isFinite(pair.availableOutgoingBitrate)) availOut = pair.availableOutgoingBitrate;
+    }
+    netMon.prevAt = now;
+    if (!dt) return; // first sample: nothing to compare with yet
+
+    const total = inbound.lost + inbound.got;
+    const downLoss = total >= 20 ? inbound.lost / total : 0;
+    const recvKbps = (inbound.bytes * 8) / dt;
+
+    // Outgoing: loss the server reports back, and (while the camera sends)
+    // the browser's own estimate of what the uplink can take.
+    let upLevel = lossLevel(upLoss);
+    // Only when the encoder is actually held back by it, and not while the
+    // estimate is still climbing at the start of the call.
+    const sendingVideo = video && state.cameraOn && !netMon.paused && localVideoTrack();
+    const settled = Date.now() - netMon.startedAt >= ESTIMATE_SETTLE_MS;
+    if (sendingVideo && settled && limited === "bandwidth" && Number.isFinite(availOut)) {
+      const est = availOut / 1000;
+      const byEstimate =
+        est < 150 ? "bad" : est < NET_NEED.videoMinKbps ? "poor" : est < 600 ? "fair" : "good";
+      upLevel = worstLevel(upLevel, byEstimate);
+    }
+    const downLevel = lossLevel(downLoss);
+    // Median of the last three: one slow reply is not a slow connection.
+    if (Number.isFinite(rttMs)) netMon.rtts = [...netMon.rtts.slice(-2), rttMs];
+    const rtts = [...netMon.rtts].sort((a, b) => a - b);
+    const delayLevel = rttLevel(rtts[Math.floor(rtts.length / 2)]);
+    const sample = worstLevel(upLevel, downLevel, delayLevel);
+
+    // Weak only after two weak samples in a row (4 s); better at the first good one.
+    netMon.history = [...netMon.history.slice(-1), sample];
+    netMon.level =
+      netMon.history.length < 2 ? "good" : LEVELS[Math.min(...netMon.history.map(levelRank))];
+    const upWeak = levelRank(upLevel) >= 2;
+    const downWeak = levelRank(downLevel) >= 2;
+    netMon.weak =
+      levelRank(netMon.level) < 2
+        ? null
+        : upWeak && downWeak
+          ? "both"
+          : upWeak
+            ? "up"
+            : downWeak
+              ? "down"
+              : "both"; // slow responses: both ways suffer
+
+    if (video) managePause(upLevel, delayLevel);
+
+    socket.emit("call:network", {
+      callId: state.callId,
+      level: netMon.level,
+      weak: netMon.weak,
+      recvKbps: Math.round(recvKbps),
+      loss: Number(downLoss.toFixed(3)),
+      fps: Number.isFinite(inbound.fps) ? inbound.fps : undefined,
+      videoPaused: Boolean(netMon.paused),
+    });
+    renderNetwork();
+  }
+
+  /**
+   * Too little uplink for any picture: stop sending video so voice stays
+   * clear, and bring it back once the line has been healthy for a while
+   * (waiting longer each time it has to stop again).
+   */
+  function managePause(upLevel, delayLevel) {
+    const ourSideBad = upLevel === "bad" || delayLevel === "bad";
+    if (!netMon.paused) {
+      netMon.badSamples = ourSideBad ? netMon.badSamples + 1 : 0;
+      if (netMon.badSamples >= 3 && state.cameraOn && localVideoTrack()) void pauseVideo("up");
+      return;
+    }
+    if (netMon.paused !== "up") return;
+    const healthy = levelRank(upLevel) <= 1 && levelRank(delayLevel) <= 1;
+    if (!healthy) {
+      netMon.goodSince = 0;
+      return;
+    }
+    netMon.goodSince ||= Date.now();
+    if (Date.now() - netMon.goodSince >= netMon.resumeAfterMs) void resumeVideo();
+  }
+
+  async function setVideoSending(active) {
+    const sender = senderFor("video");
+    if (!sender) return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) return;
+      params.encodings[0].active = active;
+      if (active) params.encodings[0].maxBitrate = Math.round(netMon.sendCap);
+      await sender.setParameters(params);
+    } catch (err) {
+      console.warn("could not switch video sending", err);
+    }
+  }
+
+  async function pauseVideo(reason) {
+    if (netMon.paused || state.media !== "video") return;
+    netMon.paused = reason;
+    netMon.goodSince = 0;
+    netMon.badSamples = 0;
+    await setVideoSending(false);
+    renderNetwork();
+  }
+
+  async function resumeVideo({ manual = false } = {}) {
+    if (!netMon.paused) return;
+    const wasUp = netMon.paused === "up";
+    netMon.paused = null;
+    netMon.goodSince = 0;
+    netMon.peerBadReports = 0;
+    // Start modestly and climb, rather than flood a line that just recovered.
+    netMon.sendCap = Math.max(VIDEO_MIN_BITRATE * 2, Math.min(netMon.sendCap, 600_000));
+    if (wasUp && !manual) netMon.resumeAfterMs = Math.min(netMon.resumeAfterMs * 2, 120_000);
+    await setVideoSending(true);
+    renderNetwork();
+  }
+
+  async function applyVideoCap(bps) {
+    const sender = senderFor("video");
+    if (!sender) return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) return;
+      params.encodings[0].maxBitrate = Math.round(bps);
+      await sender.setParameters(params);
+    } catch (err) {
+      console.warn("could not set video bitrate", err);
+    }
+  }
+
+  /**
+   * The other side reports how our video arrives. Loss there means we send
+   * more than their line takes: send less. Clean for a while: send more.
+   * Their line too slow even at the floor: pause our video for them.
+   */
+  function adaptToPeer(r) {
+    if (state.media !== "video" || !state.cameraOn || !localVideoTrack()) return;
+    const loss = Number(r.loss) || 0;
+    const kbps = Number(r.recvKbps) || 0;
+    const theirsBad = r.level === "bad" && (r.weak === "down" || r.weak === "both");
+    netMon.peerBadReports = theirsBad ? netMon.peerBadReports + 1 : 0;
+
+    if (netMon.paused === "peer") {
+      if (r.level === "good" || r.level === "fair") {
+        netMon.goodSince ||= Date.now();
+        if (Date.now() - netMon.goodSince >= 10_000) void resumeVideo();
+      } else {
+        netMon.goodSince = 0;
+      }
+      return;
+    }
+    if (netMon.paused) return;
+
+    let cap = netMon.sendCap;
+    if (loss > 0.08 && kbps > 0) cap = Math.min(cap, kbps * 1000 * 0.75);
+    else if (loss > 0.03 && kbps > 0) cap = Math.min(cap, kbps * 1000 * 0.9);
+    else if (loss < 0.015) cap *= 1.15;
+    cap = Math.min(VIDEO_MAX_BITRATE, Math.max(VIDEO_MIN_BITRATE, cap));
+
+    if (cap <= VIDEO_MIN_BITRATE && netMon.peerBadReports >= 3) {
+      void pauseVideo("peer");
+      return;
+    }
+    if (Math.abs(cap - netMon.sendCap) / netMon.sendCap >= 0.05) {
+      netMon.sendCap = cap;
+      void applyVideoCap(cap);
+    }
+  }
+
+  const LEVEL_TEXT = {
+    good: "Good connection",
+    fair: "Fair connection",
+    poor: "Weak connection",
+    bad: "Very weak connection",
+  };
+
+  /** Signal bars, and one plain sentence about whoever has the problem. */
+  function renderNetwork() {
+    if (els.inCallPanel.hidden || !state.callId) return;
+    const video = state.media === "video";
+    const peer = state.peerId || "The other person";
+    const peerFresh = Boolean(netMon.peer) && Date.now() - netMon.peer.at < 7000;
+    const peerLevel = peerFresh ? netMon.peer.level : "good";
+
+    let level = netMon.level;
+    let text = "";
+    let action = "";
+    if (navigator.onLine === false) {
+      level = "bad";
+      text = "You're offline. Reconnecting…";
+    } else if (netMon.iceState === "disconnected") {
+      level = "bad";
+      text = "Connection lost. Reconnecting…";
+    } else if (netMon.paused === "up") {
+      text = "Your internet is too slow for video. Your video is paused so your voice stays clear.";
+      action = "Try video";
+    } else if (netMon.paused === "peer") {
+      text = `${peer}'s internet is too slow for video, so your video is paused for them. Voice continues.`;
+      action = "Try video";
+    } else if (levelRank(netMon.level) >= 2 && (netMon.weak === "up" || netMon.weak === "both")) {
+      text = video
+        ? "Your internet is slow. Video quality is lowered to keep the call smooth."
+        : "Your internet is weak. Your voice may break up.";
+    } else if (levelRank(netMon.level) >= 2 && netMon.weak === "down") {
+      text = video
+        ? `Your connection is unstable. ${peer}'s video may freeze.`
+        : `Your connection is unstable. ${peer}'s voice may break up.`;
+    } else if (netMon.notice && Date.now() < netMon.notice.until) {
+      text = netMon.notice.text;
+    } else if (peerFresh && netMon.peer.videoPaused && video) {
+      text = `${peer}'s internet is slow, so their video is paused. Voice continues.`;
+    } else if (levelRank(peerLevel) >= 2) {
+      text = video
+        ? `${peer}'s internet is weak. Their video may freeze or look blurry.`
+        : `${peer}'s internet is weak. Their voice may break up.`;
+    }
+
+    els.netIndicator.dataset.level = level;
+    els.netIndicatorText.textContent = LEVEL_TEXT[level];
+    els.netIndicator.title = peerFresh
+      ? `You: ${LEVEL_TEXT[netMon.level].toLowerCase()} · ${peer}: ${LEVEL_TEXT[peerLevel].toLowerCase()}`
+      : LEVEL_TEXT[level];
+    els.netWarning.hidden = !text;
+    els.netWarning.dataset.level = level;
+    els.netWarningText.textContent = text;
+    els.netWarningAction.hidden = !action;
+    els.netWarningAction.textContent = action;
+    if (video) updateRemoteVideoView();
+  }
+
+  els.netWarningAction.addEventListener("click", () => {
+    void resumeVideo({ manual: true });
+  });
+
+  socket.on("call:network", (r) => {
+    if (!isActiveCall(r?.callId)) return;
+    netMon.peer = { ...r, at: Date.now() };
+    adaptToPeer(r);
+    renderNetwork();
+  });
+
+  window.addEventListener("offline", renderNetwork);
+  window.addEventListener("online", () => {
+    lastNetCheck = null;
+    renderNetwork();
+  });
+
   async function flushPendingIce(pc) {
     const queued = state.pendingIce.splice(0);
     for (const candidate of queued) {
@@ -1292,18 +2381,30 @@
       for (const track of stream.getAudioTracks()) track.enabled = false;
     }
 
-    const pc = new RTCPeerConnection({ iceServers: state.iceServers });
+    const pc = new RTCPeerConnection({
+      iceServers: state.iceServers,
+      bundlePolicy: "max-bundle",
+    });
     state.pc = pc;
     state.remoteDescriptionSet = false;
 
-    for (const track of stream.getTracks()) {
-      pc.addTrack(track, stream);
+    if (state.media === "video") {
+      addVideoCallTracks(pc, stream);
+    } else {
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
+      }
     }
 
     pc.ontrack = (ev) => {
-      const [remoteStream] = ev.streams;
-      els.remoteAudio.srcObject =
-        remoteStream || new MediaStream([ev.track]);
+      if (ev.track.kind === "video") {
+        attachRemoteVideo(ev.track);
+        return;
+      }
+      // Voice always plays through the audio element; the video element
+      // stays muted. Both tracks share one stream id, so the browser keeps
+      // them in sync.
+      els.remoteAudio.srcObject = new MediaStream([ev.track]);
       void els.remoteAudio.play().catch(() => {
         /* autoplay may require gesture — already had one on accept */
       });
@@ -1327,19 +2428,29 @@
     pc.onconnectionstatechange = () => {
       if (pc !== state.pc) return;
       if (pc.connectionState === "failed") {
-        hangupAndReset("Connection failed", "bad");
+        hangupAndReset("Connection lost: the internet was too weak to keep the call", "bad");
       }
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (pc !== state.pc) return;
+      const was = netMon.iceState;
+      netMon.iceState = pc.iceConnectionState;
+      if (was === "disconnected" && netMon.iceState === "connected") {
+        showToast("Reconnected", "ok");
+      }
+      renderNetwork();
+    };
+
     try {
-      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      const offer = await pc.createOffer();
       if (!isActiveCall(callId) || state.pc !== pc) return;
       await pc.setLocalDescription(offer);
       socket.emit("webrtc:offer", {
         callId,
         sdp: offer.sdp,
       });
-      setCallStatus("Connecting audio…", "warn");
+      setCallStatus(state.media === "video" ? "Connecting video…" : "Connecting audio…", "warn");
     } catch (err) {
       console.error("createOffer failed", err);
       if (isActiveCall(callId)) {
@@ -1351,9 +2462,10 @@
   socket.on("webrtc:answer", async ({ callId, sdp }) => {
     if (!state.pc || !isActiveCall(callId)) return;
     try {
-      await state.pc.setRemoteDescription({ type: "answer", sdp });
+      await state.pc.setRemoteDescription({ type: "answer", sdp: withStartBitrate(sdp) });
       state.remoteDescriptionSet = true;
       await flushPendingIce(state.pc);
+      void tuneSenders(state.pc);
       if (isActiveCall(callId)) setCallStatus("Connected", "ok");
     } catch (err) {
       console.error("setRemoteDescription failed", err);
@@ -1974,7 +3086,7 @@
         state.authMode === "register" ? "Create account" : "Sign in";
       showLoginError(message);
     } else {
-      if (!state.callId) els.callBtn.disabled = false;
+      if (!state.callId) setDialBusy(false);
       setCallStatus(message, "bad");
     }
   });
@@ -1987,24 +3099,54 @@
    * @param {string} to  what the server resolves: user id, email, or name
    * @param {string} label  what to show while calling
    */
-  async function placeCall(to, label) {
+  async function placeCall(to, label, video = false) {
     if (!state.userId || state.callId || els.callBtn.disabled) return;
     if (!to) return;
     ensureAudioCtx();
-    els.callBtn.disabled = true;
-    setCallStatus("Checking microphone…");
+    setDialBusy(true);
+    setCallStatus(video ? "Checking camera and microphone…" : "Checking microphone…");
     try {
-      // Safari/macOS: must unlock mic during the click, not after call:accepted
-      await acquireMicrophone();
+      // Safari/macOS: must unlock mic (and camera) during the click, not after call:accepted
+      await acquireCallMedia(video);
     } catch (err) {
       console.error("getUserMedia failed", err);
-      els.callBtn.disabled = false;
+      setDialBusy(false);
       setCallStatus(micErrorMessage(err), "bad");
       showMicHelp(err);
       return;
     }
+    setCallStatus(video ? "Checking your internet\u2026" : "Checking your connection\u2026");
+    const net = await checkNetwork(video);
+    if (state.callId) return; // a call came in meanwhile
+    if (!net.ok) {
+      if (video && net.reason !== "offline" && net.reason !== "unreachable") {
+        dropCamera();
+        setDialBusy(false);
+        setCallStatus("Internet too slow for a video call", "bad");
+        showNetSheet(net, () => void placeCall(to, label, false));
+      } else {
+        stopLocalStream();
+        setDialBusy(false);
+        setCallStatus(
+          net.reason === "offline"
+            ? "You're offline"
+            : net.reason === "latency"
+              ? "Your connection is too slow to call right now"
+              : "Can't reach Vaani. Check your internet.",
+          "bad",
+        );
+        if (video || net.reason === "offline") showNetSheet(net, null);
+      }
+      return;
+    }
+    if (video && net.level === "fair") {
+      showToast(
+        `Your internet is a bit slow (${formatKbps(Math.min(net.downKbps, net.upKbps))}). Video may look softer.`,
+        "warn",
+      );
+    }
     setCallStatus(`Calling ${label}…`);
-    socket.emit("call:initiate", { to });
+    socket.emit("call:initiate", { to, video });
   }
 
   els.callForm.addEventListener("submit", (e) => {
@@ -2013,8 +3155,15 @@
     void placeCall(to, to);
   });
 
-  socket.on("call:ringing", ({ callId, to, toAvatar }) => {
+  els.videoCallBtn.addEventListener("click", () => {
+    if (!els.callForm.reportValidity()) return;
+    const to = els.targetInput.value.trim();
+    void placeCall(to, to, true);
+  });
+
+  socket.on("call:ringing", ({ callId, to, toAvatar, media }) => {
     state.callId = callId;
+    state.media = media === "video" ? "video" : "audio";
     state.peerId = to;
     state.peerAvatar = toAvatar || null;
     state.role = "caller";
@@ -2024,13 +3173,13 @@
 
   socket.on("call:busy", ({ to }) => {
     stopLocalStream();
-    els.callBtn.disabled = false;
+    setDialBusy(false);
     setCallStatus(`${to} is busy`, "warn");
   });
 
   socket.on("call:unavailable", ({ to }) => {
     stopLocalStream();
-    els.callBtn.disabled = false;
+    setDialBusy(false);
     setCallStatus(`${to} is offline`, "bad");
   });
 
@@ -2044,38 +3193,72 @@
   // Incoming call
   // ---------------------------------------------------------------------------
 
-  socket.on("call:incoming", ({ callId, from, fromAvatar }) => {
+  socket.on("call:incoming", ({ callId, from, fromAvatar, media }) => {
     state.callId = callId;
+    state.media = media === "video" ? "video" : "audio";
     state.peerId = from;
     state.peerAvatar = fromAvatar || null;
     state.role = "callee";
     showIncoming(from);
+    els.pickupVoiceBtn.hidden = state.media !== "video";
+    // Check the internet while it rings, so answering is not delayed.
+    state.incomingNetCheck =
+      state.media === "video" ? checkNetwork(true).catch(() => null) : null;
   });
 
-  els.pickupBtn.addEventListener("click", async () => {
+  /**
+   * Answer. A video call is answered with video only when this connection
+   * can carry it; otherwise as voice (the caller is told why).
+   */
+  async function answerCall(voiceOnly) {
     if (!state.callId) return;
     ensureAudioCtx();
     const callId = state.callId;
+    const wantVideo = state.media === "video" && !voiceOnly;
     els.pickupBtn.disabled = true;
-    setCallStatus("Checking microphone…", "warn");
+    els.pickupVoiceBtn.disabled = true;
+    setCallStatus(
+      wantVideo ? "Checking camera and microphone…" : "Checking microphone…",
+      "warn",
+    );
     try {
-      // Safari/macOS: unlock mic on the Pick Up tap
-      await acquireMicrophone();
+      // Safari/macOS: unlock mic (and camera) on the Pick Up tap
+      await acquireCallMedia(wantVideo);
     } catch (err) {
       console.error("getUserMedia failed", err);
       els.pickupBtn.disabled = false;
+      els.pickupVoiceBtn.disabled = false;
       socket.emit("call:reject", { callId });
       endLocalCall(micErrorMessage(err), "bad");
       showMicHelp(err);
       return;
     }
+
+    let video = wantVideo;
+    if (wantVideo) {
+      setCallStatus("Checking your internet\u2026", "warn");
+      const net = (await state.incomingNetCheck) || (await checkNetwork(true).catch(() => null));
+      if (net && !net.ok) {
+        video = false;
+        state.callNotice = `${netProblemText(net).split(". ")[0]}, so this is a voice call.`;
+      }
+    }
+    els.pickupBtn.disabled = false;
+    els.pickupVoiceBtn.disabled = false;
     if (!isActiveCall(callId)) {
       stopLocalStream();
-      els.pickupBtn.disabled = false;
       return;
     }
-    socket.emit("call:accept", { callId });
-  });
+    if (state.media === "video" && !video) {
+      dropCamera();
+      socket.emit("call:accept", { callId, video: false, reason: voiceOnly ? "choice" : "network" });
+    } else {
+      socket.emit("call:accept", { callId, ...(state.media === "video" ? { video: true } : {}) });
+    }
+  }
+
+  els.pickupBtn.addEventListener("click", () => void answerCall(false));
+  els.pickupVoiceBtn.addEventListener("click", () => void answerCall(true));
 
   els.cutBtn.addEventListener("click", () => {
     if (!state.callId) return;
@@ -2087,11 +3270,33 @@
   // Connected / ended
   // ---------------------------------------------------------------------------
 
-  socket.on("call:accepted", ({ callId }) => {
+  socket.on("call:accepted", ({ callId, media, downgraded }) => {
     if (state.callId && state.callId !== callId) return;
     state.callId = callId;
+    if (media === "video" || media === "audio") state.media = media;
+    if (downgraded) {
+      dropCamera();
+      if (state.role === "caller") {
+        const peer = state.peerId || "They";
+        state.callNotice =
+          downgraded === "network"
+            ? `${peer}'s internet is too slow for video, so this is a voice call.`
+            : `${peer} answered with voice only.`;
+      }
+    }
     showInCall(state.peerId || "peer");
-    setCallStatus("Connecting audio…", "warn");
+    if (state.callNotice) {
+      // On the call screen for a while: a toast would be gone before it is read.
+      netMon.notice = { text: state.callNotice, until: Date.now() + 12_000 };
+      state.callNotice = null;
+      renderNetwork();
+      setTimeout(renderNetwork, 12_100);
+    }
+    if (state.media === "video" && !state.cameraOn) {
+      // They should see a name, not wait for a picture that is not coming.
+      socket.emit("call:camera", { callId, on: false });
+    }
+    setCallStatus(state.media === "video" ? "Connecting video…" : "Connecting audio…", "warn");
     void startWebRtc(callId);
   });
 
@@ -2133,6 +3338,20 @@
   els.endBtn.addEventListener("click", () => {
     if (!state.callId) return;
     hangupAndReset("Call ended");
+  });
+
+  els.cameraBtn.addEventListener("click", () => {
+    void setCamera(!state.cameraOn);
+  });
+
+  els.flipBtn.addEventListener("click", () => {
+    void flipCamera();
+  });
+
+  socket.on("call:camera", ({ callId, on }) => {
+    if (!isActiveCall(callId)) return;
+    state.remoteCameraOn = Boolean(on);
+    updateRemoteVideoView();
   });
 
   if (state.token) {

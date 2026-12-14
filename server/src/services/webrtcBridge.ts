@@ -1,9 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  MediaStream,
   RTCPeerConnection,
   RTCRtpCodecParameters,
   isPaddingOnlyRtpPacket,
+  useNACK,
+  usePLI,
+  useSdesMid,
+  useVP8,
   type MediaStreamTrack,
   type RTCIceCandidate,
   type RTCRtpTransceiver,
@@ -13,6 +18,7 @@ import { MediaRecorder } from "werift/nonstandard";
 import {
   ICE_DISCONNECT_GRACE_MS,
   MAX_PENDING_ICE,
+  type CallMedia,
   type CallRole,
   type IceCandidateInit,
   type IceServerConfig,
@@ -32,6 +38,56 @@ const OPUS_CODEC = new RTCRtpCodecParameters({
   channels: 2,
 });
 
+/**
+ * VP8: every browser encodes it, the bridge can forward it untouched and the
+ * WebM recorder writes it. NACK lets each leg repair lost packets and PLI
+ * lets a viewer (or the recorder) ask for a fresh keyframe.
+ *
+ * No transport-wide CC: werift stamps arrival times in the JS event loop, so
+ * packets handled in a burst look like queueing delay and the browser's
+ * delay-based estimator throttles video to ~100 kbps even on a fast link.
+ * Without it the browser ramps on packet loss alone, which tracks real links.
+ */
+const VP8_CODEC = useVP8({
+  rtcpFeedback: [useNACK(), usePLI()],
+  // werift leaves codec parameters out of its answer, so the client adds
+  // the start bitrate itself (from its measured speed) before applying it.
+});
+
+/** Keyframe requests to one camera, at most this often (a burst helps no one). */
+const KEYFRAME_REQUEST_MIN_GAP_MS = 300;
+
+/** Start a recording with the tracks that have arrived after this long. */
+const RECORDER_START_FALLBACK_MS = 3_000;
+
+type MediaKind = "audio" | "video";
+
+function otherRole(role: CallRole): CallRole {
+  return role === "caller" ? "callee" : "caller";
+}
+
+/**
+ * Which kinds an SDP offer says the browser will send (a=sendrecv / a=sendonly
+ * on a live m-line). A video call where the camera could not start still
+ * offers video, so this is what the recording should wait for.
+ */
+function sendingKinds(sdp: string): Set<MediaKind> {
+  const kinds = new Set<MediaKind>();
+  const sections = sdp.split(/\r?\n(?=m=)/);
+  for (const section of sections) {
+    const m = /^m=(audio|video) (\d+)/.exec(section);
+    if (!m) continue;
+    const kind = m[1] as MediaKind;
+    const port = Number(m[2]);
+    const direction =
+      /^a=(sendrecv|sendonly|recvonly|inactive)\s*$/m.exec(section)?.[1] ?? "sendrecv";
+    const bundledOnly = /a=bundle-only/.test(section);
+    if (port === 0 && !bundledOnly) continue;
+    if (direction === "sendrecv" || direction === "sendonly") kinds.add(kind);
+  }
+  return kinds;
+}
+
 function toWeriftIceServers(servers: IceServerConfig[]) {
   return servers.map((s) => ({
     urls: s.urls,
@@ -49,18 +105,41 @@ function candidateToInit(candidate: RTCIceCandidate): IceCandidateInit {
   };
 }
 
+interface RoleTransceivers {
+  audio: RTCRtpTransceiver;
+  /** Only on video calls */
+  video: RTCRtpTransceiver | null;
+}
+
 /**
  * Server-side SFU bridge: one werift PC per participant.
- * Forwards Opus RTP both ways and records each incoming track to disk.
+ * Forwards RTP (Opus, and VP8 on video calls) both ways and records what
+ * each participant sends to `{role}.webm`.
  */
 export class CallBridge {
   readonly callId: string;
   readonly callDir: string;
+  readonly media: CallMedia;
 
   private readonly callerPc: RTCPeerConnection;
   private readonly calleePc: RTCPeerConnection;
-  private readonly callerTransceiver: RTCRtpTransceiver;
-  private readonly calleeTransceiver: RTCRtpTransceiver;
+  private readonly transceivers: Record<CallRole, RoleTransceivers>;
+
+  /** Tracks each participant sends, as they arrive */
+  private readonly incoming: Record<CallRole, MediaStreamTrack[]> = {
+    caller: [],
+    callee: [],
+  };
+  /** What each participant's offer said it will send; null until the offer */
+  private readonly expectedKinds: Record<CallRole, Set<MediaKind> | null> = {
+    caller: null,
+    callee: null,
+  };
+  private readonly lastKeyframeRequest: Record<CallRole, number> = {
+    caller: 0,
+    callee: 0,
+  };
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
   private readonly pendingIce: Record<CallRole, IceCandidateInit[]> = {
     caller: [],
@@ -91,17 +170,16 @@ export class CallBridge {
   private closed = false;
   private fatalReported = false;
 
-  callerTrack: MediaStreamTrack | null = null;
-  calleeTrack: MediaStreamTrack | null = null;
-
   constructor(
     callId: string,
     iceServers: IceServerConfig[],
     private readonly onIceCandidate: IceCandidateHandler,
     recordingsRoot: string,
     private readonly onFatal?: BridgeFatalHandler,
+    media: CallMedia = "audio",
   ) {
     this.callId = callId;
+    this.media = media;
     this.callDir = path.join(recordingsRoot, callId);
     fs.mkdirSync(this.callDir, { recursive: true });
 
@@ -110,27 +188,53 @@ export class CallBridge {
     this.callerPc = this.createPc(ice, "caller");
     this.calleePc = this.createPc(ice, "callee");
 
-    this.callerTransceiver = this.callerPc.addTransceiver("audio", {
-      direction: "sendrecv",
-    });
-    this.calleeTransceiver = this.calleePc.addTransceiver("audio", {
-      direction: "sendrecv",
-    });
+    // Audio first, then video: the order browsers offer them in.
+    this.transceivers = {
+      caller: this.addTransceivers(this.callerPc),
+      callee: this.addTransceivers(this.calleePc),
+    };
 
-    this.wireTrackForwarding(this.callerPc, "caller", this.calleeTransceiver);
-    this.wireTrackForwarding(this.calleePc, "callee", this.callerTransceiver);
+    this.wireTrackForwarding(this.callerPc, "caller");
+    this.wireTrackForwarding(this.calleePc, "callee");
+    this.wireKeyframeRequests();
+  }
+
+  private addTransceivers(pc: RTCPeerConnection): RoleTransceivers {
+    if (this.media !== "video") {
+      return {
+        audio: pc.addTransceiver("audio", { direction: "sendrecv" }),
+        video: null,
+      };
+    }
+    // One stream for voice and picture: browsers only lip-sync tracks that
+    // arrive in the same stream.
+    const streams = [new MediaStream()];
+    return {
+      audio: pc.addTransceiver("audio", { direction: "sendrecv", streams }),
+      video: pc.addTransceiver("video", { direction: "sendrecv", streams }),
+    };
   }
 
   private createPc(
     iceServers: ReturnType<typeof toWeriftIceServers>,
     role: CallRole,
   ): RTCPeerConnection {
+    const video = this.media === "video";
     const pc = new RTCPeerConnection({
       iceServers,
       codecs: {
         audio: [OPUS_CODEC],
-        video: [],
+        video: video ? [VP8_CODEC] : [],
       },
+      // Voice calls keep exactly the setup they always had.
+      ...(video
+        ? {
+            headerExtensions: {
+              audio: [useSdesMid()],
+              video: [useSdesMid()],
+            },
+          }
+        : {}),
     });
 
     pc.onicecandidate = ({ candidate }) => {
@@ -155,6 +259,12 @@ export class CallBridge {
 
       if (state === "connected" || state === "connecting") {
         this.clearDisconnectTimer(role);
+      }
+
+      // This person can now see the other: start them on a fresh keyframe
+      // instead of waiting for the next one.
+      if (state === "connected") {
+        this.requestKeyframe(otherRole(role), true);
       }
     };
 
@@ -202,30 +312,34 @@ export class CallBridge {
     this.onFatal?.(role, detail);
   }
 
-  private wireTrackForwarding(
-    pc: RTCPeerConnection,
-    role: CallRole,
-    targetTransceiver: RTCRtpTransceiver,
-  ): void {
+  private wireTrackForwarding(pc: RTCPeerConnection, role: CallRole): void {
+    const target = this.transceivers[otherRole(role)];
+
     pc.ontrack = (ev) => {
       if (this.closed) return;
       const track = ev.track;
-      if (role === "caller") this.callerTrack = track;
-      else this.calleeTrack = track;
+      const kind = track.kind as MediaKind;
+      const targetTransceiver = kind === "video" ? target.video : target.audio;
+      if (!targetTransceiver) {
+        console.warn(`[webrtc] ${this.callId} unexpected ${kind} track from ${role}`);
+        return;
+      }
 
-      console.log(`[webrtc] ${this.callId} ontrack from ${role}`);
-      this.startRecorder(role, track);
+      this.incoming[role].push(track);
+      console.log(`[webrtc] ${this.callId} ontrack ${kind} from ${role}`);
+      this.maybeStartRecorder(role);
 
+      const sender = targetTransceiver.sender;
       const sub = track.onReceiveRtp.subscribe((rtp: RtpPacket) => {
         if (this.closed) return;
         if (isPaddingOnlyRtpPacket(rtp)) return;
 
-        const targetPt = targetTransceiver.sender.codec?.payloadType;
+        const targetPt = sender.codec?.payloadType;
         if (targetPt !== undefined && rtp.header.payloadType !== targetPt) {
           rtp.header.payloadType = targetPt;
         }
 
-        void targetTransceiver.sender.sendRtp(rtp).catch(() => {
+        void sender.sendRtp(rtp).catch(() => {
           /* peer not ready yet — drop */
         });
       });
@@ -234,17 +348,89 @@ export class CallBridge {
     };
   }
 
-  private startRecorder(role: CallRole, track: MediaStreamTrack): void {
+  /**
+   * A viewer that lost a frame asks the bridge (its sender) for a keyframe:
+   * pass the request on to the camera it is watching. Without this, one lost
+   * packet would freeze the picture until the next periodic keyframe.
+   */
+  private wireKeyframeRequests(): void {
+    for (const viewer of ["caller", "callee"] as const) {
+      const video = this.transceivers[viewer].video;
+      if (!video) continue;
+      const source = otherRole(viewer);
+      const sub = video.sender.onKeyFrameRequest.subscribe(() => {
+        this.requestKeyframe(source);
+      });
+      this.rtpUnsubscribers.push(() => sub.unSubscribe());
+    }
+  }
+
+  /** Ask `role`'s camera for a keyframe (PLI). */
+  private requestKeyframe(role: CallRole, force = false): void {
+    if (this.closed) return;
+    const receiver = this.transceivers[role].video?.receiver;
+    const track = this.incoming[role].find((t) => t.kind === "video");
+    if (!receiver || track?.ssrc === undefined) return;
+
+    const now = Date.now();
+    if (!force && now - this.lastKeyframeRequest[role] < KEYFRAME_REQUEST_MIN_GAP_MS) {
+      return;
+    }
+    this.lastKeyframeRequest[role] = now;
+    void receiver.sendRtcpPLI(track.ssrc).catch(() => {
+      /* not connected yet: the next request will do */
+    });
+  }
+
+  private later(ms: number, fn: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      if (!this.closed) fn();
+    }, ms);
+    this.timers.add(timer);
+  }
+
+  /**
+   * Records once every kind the offer promised has a track, so a video
+   * call's file holds voice and picture together, in sync.
+   */
+  private maybeStartRecorder(role: CallRole, fallback = false): void {
+    if (this.closed || this.recorders.has(role)) return;
+    const expected = this.expectedKinds[role];
+    if (!expected) return;
+
+    const tracks = this.incoming[role].filter((t) =>
+      expected.has(t.kind as MediaKind),
+    );
+    const complete = [...expected].every((kind) =>
+      tracks.some((t) => t.kind === kind),
+    );
+    if (tracks.length === 0 || (!complete && !fallback)) return;
+
+    this.startRecorder(role, tracks);
+  }
+
+  private startRecorder(role: CallRole, tracks: MediaStreamTrack[]): void {
     if (this.closed || this.recorders.has(role)) return;
 
     const filePath = path.join(this.callDir, `${role}.webm`);
+    const hasVideo = tracks.some((t) => t.kind === "video");
     try {
       const recorder = new MediaRecorder({
         path: filePath,
-        tracks: [track],
-        numOfTracks: 1,
-        disableLipSync: true,
+        tracks,
+        numOfTracks: tracks.length,
+        // Voice only: exactly as before. With a picture, keep lips and
+        // voice in step, and start writing soon even if the camera is slow.
+        disableLipSync: !hasVideo,
         disableNtp: false,
+        ...(hasVideo
+          ? {
+              width: 1280,
+              height: 720,
+              lipsync: { startTimeout: 3_000 },
+            }
+          : {}),
       });
 
       const errSub = recorder.onError.subscribe((err) => {
@@ -253,7 +439,16 @@ export class CallBridge {
       this.recorderErrorUnsubs.push(() => errSub.unSubscribe());
 
       this.recorders.set(role, recorder);
-      console.log(`[record] ${this.callId} recording ${role} → ${filePath}`);
+      const kinds = tracks.map((t) => t.kind).join("+");
+      console.log(`[record] ${this.callId} recording ${role} (${kinds}) → ${filePath}`);
+
+      if (hasVideo) {
+        // A video file can only begin on a keyframe: ask for one now, and
+        // again in case the first request was lost.
+        this.requestKeyframe(role, true);
+        this.later(1_000, () => this.requestKeyframe(role, true));
+        this.later(3_000, () => this.requestKeyframe(role, true));
+      }
     } catch (err) {
       console.error(`[record] failed to start ${role} recorder`, err);
     }
@@ -313,6 +508,14 @@ export class CallBridge {
     await pc.setRemoteDescription({ type: "offer", sdp });
     this.remoteReady[role] = true;
     this.offerHandled[role] = true;
+
+    const kinds = sendingKinds(sdp);
+    if (this.media !== "video") kinds.delete("video");
+    this.expectedKinds[role] = kinds;
+    this.maybeStartRecorder(role);
+    // A track that never shows up must not stop the rest being recorded.
+    this.later(RECORDER_START_FALLBACK_MS, () => this.maybeStartRecorder(role, true));
+
     await this.flushIce(role);
 
     const answer = await pc.createAnswer();
@@ -383,6 +586,8 @@ export class CallBridge {
     this.closed = true;
 
     this.clearAllDisconnectTimers();
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
     this.pendingIce.caller = [];
     this.pendingIce.callee = [];
 
@@ -418,8 +623,8 @@ export class CallBridge {
       /* ignore */
     }
 
-    this.callerTrack = null;
-    this.calleeTrack = null;
+    this.incoming.caller = [];
+    this.incoming.callee = [];
 
     await mergeCallRecordings(this.callDir);
 

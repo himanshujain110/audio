@@ -1,7 +1,7 @@
 # Audio Call — Server-Side Recording SFU
 
-1-to-1 full-duplex audio calling with **server-side recording**.  
-Both browsers connect to a Node.js **media bridge** (`werift`); the server forwards Opus RTP in both directions and writes each side to disk (then optionally uploads to S3).
+1-to-1 **voice and video** calling with **server-side recording**.  
+Both browsers connect to a Node.js **media bridge** (`werift`); the server forwards Opus (and VP8 on video calls) RTP in both directions and writes each side to disk (then optionally uploads to S3).
 
 ## Stack
 
@@ -61,7 +61,7 @@ Open **two browser tabs**:
 - http://localhost:3000/?user=bob  
 
 1. Register in each tab  
-2. Alice calls `bob` → Bob picks up (allow microphone; use headphones)  
+2. Alice calls `bob` (**Voice call** or **Video call**) → Bob picks up (allow microphone, and camera for video; use headphones)  
 3. End the call → check Recordings in the UI, or `server/recordings/{callId}/`
 
 ### Scripts
@@ -77,7 +77,7 @@ Open **two browser tabs**:
 
 1. **Signaling (Socket.io)** — presence, ringing, accept/reject/timeout (30s), SDP + ICE exchange  
 2. **Media bridge (werift)** — `callerPc` ↔ `calleePc`; RTP forwarded both ways  
-3. **Recording** — `caller.webm` + `callee.webm` during the call; after hangup, ffmpeg mixes `merged.webm`  
+3. **Recording** — `caller.webm` + `callee.webm` during the call; after hangup, ffmpeg mixes `merged.webm`. On video calls each side's file holds voice and picture, and `merged.webm` puts the two pictures side by side (1280×480 VP8) with both voices mixed  
 4. **Storage** — `STORAGE_MODE=local` keeps files on disk; `s3` uploads and deletes temp files  
 
 ## Environment
@@ -125,6 +125,40 @@ The list of who is online goes only to signed-in users, never to anonymous visit
 - **Clean stop** (`SIGTERM` / `SIGINT`, e.g. a deploy or Ctrl+C): new calls are refused, live calls are ended with reason `shutdown`, and the server waits (up to 25 s) for recordings to be merged and saved before exiting.
 - **On startup**: calls a crash left open are closed in history (`ringing` → `missed`, `connected` → `failed`); call folders with tracks but no `merged.webm` are merged.
 - **S3 mode**: a call folder left on disk means its upload failed. It is retried on startup and every 10 minutes.
+
+## Video calls
+
+- **Placing**: *Video call* on Dial, the camera button next to a contact, or call back from a video call in Records. `call:initiate` takes `{ to, video: true }`; `call:ringing`, `call:incoming` and `call:accepted` carry `media: "audio" | "video"`.
+- **No camera?** The call still goes ahead with voice; the camera can be turned on later from the call screen (no renegotiation: the video slot is always offered).
+- **In call**: full-screen picture of the other person, self view in the corner, **Cam** (on/off) and **Flip** (front/back, shown when there are two cameras). Camera on/off is sent as `call:camera { callId, on }` so the other side shows a name instead of a black picture.
+- **Smoothness**: VP8 with NACK (lost packets are resent) and PLI (the bridge passes keyframe requests from a viewer, and from the recorder, to the camera), so a lost packet does not freeze the picture. Senders cap at 2.5 Mbps / 30 fps, trade sharpness and frame rate together ("balanced") when the link is tight, and send voice at high priority. Transport-wide CC is deliberately **not** negotiated: werift stamps arrival times in the JS event loop, which made Chrome's estimator throttle video to ~100 kbps even on localhost.
+- **Start bitrate**: without delay-based feedback Chrome starts video at 300 kbps and climbs a few percent a second. The client adds `x-google-start-bitrate` (70% of the measured upload, 300–1500 kbps) to the server's answer before applying it (werift's answer has no `a=fmtp` line of its own), so the picture is sharp within seconds.
+
+## Internet requirements and network handling
+
+**Before a video call** the client measures its connection against this server (all media flows through it): socket round trip ×3 (`net:ping`), a timed download (`GET /api/net/down`, up to 2.5 s) and upload (`POST /api/net/up`, up to 4 s). Results are reused for 45 s.
+
+| | Needs |
+|---|---|
+| Video call | ≥ 350 kbps download **and** upload, response time ≤ 800 ms (≥ 1 Mbps for a sharp picture) |
+| Voice call | the server answers within 1.5 s |
+
+- **Caller too slow**: the video call is not placed. A sheet shows download / upload / response time and what video needs, with **Voice call instead**.
+- **Callee too slow**: the test runs while it rings; the call is answered as voice (`call:accept { video: false, reason: "network" }`), the server switches the whole call to voice (`call:accepted { media: "audio", downgraded }`, saved as a voice call), and both call screens say why. **Answer with voice only** does the same by choice.
+- **Offline / server unreachable**: no call is placed; the user is told.
+
+**During every call** each side reads WebRTC stats every 2 s (loss both ways, round trip as a median of 3, the browser's uplink estimate once it has settled and the encoder is bandwidth-limited) and shows signal bars plus one plain message about whoever has the problem ("Your internet is slow…", "Your connection is unstable…", "Bob's internet is weak…", "Connection lost. Reconnecting…", "You're offline"). A level counts as weak only after two weak samples in a row.
+
+Each side sends its view to the other as `call:network { level, weak, recvKbps, loss, fps, videoPaused }`. The sender of video uses the viewer's report to set its bitrate (less on loss, +15% while clean), so a viewer on a slow line gets video their line can take. When a line cannot carry any picture (sender's uplink, or the viewer's downlink at the 150 kbps floor), video sending stops (`encodings[0].active = false`) so voice stays clear; it resumes automatically after the line has been healthy for 10 s (doubling each time, up to 2 min), or at once with **Try video**.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/net/down?bytes=N` | Random bytes (1 KB–1 MB) for the speed test |
+| `POST` | `/api/net/up` | Reads and drops up to 1 MB; returns `{ bytes }` |
+
+Both are open (so a session lookup does not skew the timing) and rate limited to 60 per IP per 10 minutes.
+- **History**: each call stores `media` (`/api/calls` returns it; older calls are `audio`). Video recordings play in Records with a picture (double-click for full screen).
+- **Bandwidth**: the bridge forwards and does not transcode, so each viewer gets what the other camera sends. A viewer on a much slower link than the sender may see stalls; TURN and a bitrate relay would be the next step for that.
 
 ## Call flow (short)
 

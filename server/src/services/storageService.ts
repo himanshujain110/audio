@@ -195,7 +195,8 @@ export class S3StorageService implements StorageService {
             Bucket: this.bucket,
             Key: this.keyFor(callId, file.name),
             Body: body,
-            ContentType: "audio/webm",
+            // Plays in both <audio> and <video>; video calls need the latter.
+            ContentType: "video/webm",
           }),
         );
         console.log(`[storage] uploaded s3://${this.bucket}/${this.keyFor(callId, file.name)}`);

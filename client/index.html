@@ -150,9 +150,14 @@
                       required
                     />
                   </label>
-                  <button id="callBtn" type="submit" class="btn primary block call-fab">
-                    Place call
-                  </button>
+                  <div class="dial-actions">
+                    <button id="callBtn" type="submit" class="btn primary block call-fab">
+                      Voice call
+                    </button>
+                    <button id="videoCallBtn" type="button" class="btn primary block call-fab video-fab">
+                      Video call
+                    </button>
+                  </div>
                 </form>
                 <p id="callStatus" class="status-line" aria-live="polite"></p>
               </div>
@@ -429,6 +434,28 @@
         <!-- Short messages (call results when the Dial tab is not on screen) -->
         <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+        <!-- Internet too slow for a video call -->
+        <div
+          id="netSheet"
+          class="mic-help net-sheet"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="netSheetTitle"
+          aria-describedby="netSheetText"
+          hidden
+        >
+          <div class="mic-help-card">
+            <div class="mic-help-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.3" r="1.4" fill="currentColor"/></svg></div>
+            <h2 id="netSheetTitle">Your internet is too slow for video</h2>
+            <p id="netSheetText" class="mic-help-text"></p>
+            <dl id="netSheetStats" class="net-stats"></dl>
+            <div class="mic-help-actions">
+              <button id="netSheetCancel" type="button" class="btn ghost">Cancel</button>
+              <button id="netSheetVoice" type="button" class="btn primary">Voice call instead</button>
+            </div>
+          </div>
+        </div>
+
         <!-- How to turn the microphone on -->
         <div
           id="micHelp"
@@ -456,7 +483,7 @@
           <div class="call-brand">
             <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
             <span class="call-brand-name">Vaani</span>
-            <span class="call-brand-kind">Voice call</span>
+            <span id="outgoingKind" class="call-brand-kind">Voice call</span>
           </div>
           <p class="label">Calling</p>
           <div id="outgoingAvatar" class="avatar xl pulse-ring">?</div>
@@ -479,15 +506,28 @@
 
         <!-- In-call overlay -->
         <div id="inCallPanel" class="call-overlay in-call" hidden>
+          <div id="videoStage" class="video-stage" hidden>
+            <video id="remoteVideo" class="remote-video" autoplay playsinline></video>
+            <video id="localVideo" class="local-video" autoplay playsinline muted></video>
+          </div>
           <div class="call-brand">
             <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
             <span class="call-brand-name">Vaani</span>
-            <span class="call-brand-kind">Voice call</span>
+            <span id="inCallKind" class="call-brand-kind">Voice call</span>
           </div>
-          <p class="label">In call</p>
+          <p id="inCallLabel" class="label">In call</p>
           <div id="inCallAvatar" class="avatar xl">?</div>
           <p id="inCallPeer" class="peer"></p>
           <p id="callTimer" class="timer">00:00</p>
+          <div id="netIndicator" class="net-indicator" data-level="good" title="Connection quality" hidden>
+            <span class="net-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span id="netIndicatorText" class="net-indicator-text">Good connection</span>
+          </div>
+          <div id="netWarning" class="mic-warning net-warning" role="status" aria-live="polite" hidden>
+            <span class="mic-warning-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.3" r="1.4" fill="currentColor"/></svg></span>
+            <span id="netWarningText" class="mic-warning-text"></span>
+            <button id="netWarningAction" type="button" class="mic-warning-action" hidden></button>
+          </div>
           <div id="micWarning" class="mic-warning" role="alert" hidden>
             <span class="mic-warning-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9v2.5a3 3 0 0 0 5.1 2.1M15 9.4V5.5a3 3 0 0 0-5.7-1.3M18.5 11.5a6.5 6.5 0 0 1-1.1 3.6M5.5 11.5a6.5 6.5 0 0 0 9.9 5.5M12 18v3M4 4l16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
             <span id="micWarningText" class="mic-warning-text"></span>
@@ -496,6 +536,12 @@
           <div class="call-actions">
             <button id="muteBtn" type="button" class="btn circle ghost" title="Mute">
               Mic
+            </button>
+            <button id="cameraBtn" type="button" class="btn circle ghost" title="Turn camera off" aria-pressed="false" hidden>
+              Cam
+            </button>
+            <button id="flipBtn" type="button" class="btn circle ghost" title="Switch camera" hidden>
+              Flip
             </button>
             <button id="endBtn" type="button" class="btn circle danger" title="End Call">
               ✕
@@ -525,9 +571,9 @@
           <div class="call-brand">
             <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
             <span class="call-brand-name">Vaani</span>
-            <span class="call-brand-kind">Incoming</span>
+            <span id="incomingKind" class="call-brand-kind">Incoming</span>
           </div>
-          <p class="label">Incoming Vaani call</p>
+          <p id="incomingLabel" class="label">Incoming Vaani call</p>
           <div id="incomingAvatar" class="avatar xl pulse-ring">?</div>
           <p id="incomingTitle" class="peer">
             <span id="incomingFrom"></span>
@@ -540,6 +586,9 @@
               ✓
             </button>
           </div>
+          <button id="pickupVoiceBtn" type="button" class="btn ghost compact voice-only-btn" hidden>
+            Answer with voice only
+          </button>
           <footer class="brand-footer call-sponsor">
             <div class="brand-ring">
               <div class="sponsor-plate brand-plate">
