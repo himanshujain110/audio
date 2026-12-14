@@ -3001,9 +3001,16 @@ img {
   opacity: 1;
 }
 
-.local-video {
+.local-video,
+.call-overlay.video-mode > .local-video {
   position: absolute;
-  z-index: 2;
+  z-index: 5;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: box-shadow 0.15s ease;
   top: calc(6.25rem + env(safe-area-inset-top, 0px));
   right: 1rem;
   width: min(30%, 150px);
@@ -3017,6 +3024,27 @@ img {
 
 .local-video.mirrored {
   transform: scaleX(-1);
+}
+
+/* Placed by the user: left/top come from app.js, as a share of the screen. */
+.call-overlay > .local-video.placed {
+  right: auto;
+  bottom: auto;
+}
+
+.local-video.dragging {
+  cursor: grabbing;
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.6);
+}
+
+/* Settles into place after a keyboard move or a screen resize, not while dragging. */
+.call-overlay > .local-video.placed:not(.dragging) {
+  transition: box-shadow 0.15s ease, left 0.15s ease, top 0.15s ease;
+}
+
+.local-video:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
 }
 
 .local-video[hidden] {

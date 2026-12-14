@@ -508,8 +508,19 @@
         <div id="inCallPanel" class="call-overlay in-call" hidden>
           <div id="videoStage" class="video-stage" hidden>
             <video id="remoteVideo" class="remote-video" autoplay playsinline></video>
-            <video id="localVideo" class="local-video" autoplay playsinline muted></video>
           </div>
+          <!-- Self view: above everything on the call screen, and draggable anywhere on it -->
+          <video
+            id="localVideo"
+            class="local-video"
+            autoplay
+            playsinline
+            muted
+            tabindex="0"
+            title="Your camera. Drag to move it anywhere."
+            aria-label="Your camera. Drag, or use the arrow keys, to move it."
+            hidden
+          ></video>
           <div class="call-brand">
             <span class="call-brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
             <span class="call-brand-name">Vaani</span>

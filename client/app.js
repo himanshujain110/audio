@@ -1577,7 +1577,9 @@
   function paintLocalPreview() {
     const track = localVideoTrack();
     const on = Boolean(track && state.cameraOn);
+    const wasHidden = els.localVideo.hidden;
     els.localVideo.hidden = !on;
+    if (on && wasHidden) requestAnimationFrame(applySelfViewPos);
     if (on) {
       if (els.localVideo.srcObject?.getVideoTracks?.()[0] !== track) {
         els.localVideo.srcObject = new MediaStream([track]);
@@ -1603,12 +1605,140 @@
     els.flipBtn.hidden = state.media !== "video" || cameras < 2;
   }
 
+  // ----- Self view: drag it anywhere on the call screen -----
+
+  const SELF_VIEW_KEY = "vaaniSelfViewPos";
+  const SELF_VIEW_MARGIN = 8;
+
+  /** Where the user left it: 0..1 across and down the room it can move in (null: default corner). */
+  let selfViewPos = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SELF_VIEW_KEY) || "null");
+      return saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) ? saved : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  /** How far the self view can move (px), inside the call screen with a small margin. */
+  function selfViewRoom() {
+    const panel = els.inCallPanel.getBoundingClientRect();
+    const view = els.localVideo.getBoundingClientRect();
+    return {
+      panel,
+      w: Math.max(0, panel.width - view.width - SELF_VIEW_MARGIN * 2),
+      h: Math.max(0, panel.height - view.height - SELF_VIEW_MARGIN * 2),
+    };
+  }
+
+  function placeSelfView(left, top) {
+    const room = selfViewRoom();
+    const x = Math.min(Math.max(left - SELF_VIEW_MARGIN, 0), room.w);
+    const y = Math.min(Math.max(top - SELF_VIEW_MARGIN, 0), room.h);
+    els.localVideo.classList.add("placed");
+    els.localVideo.style.left = `${x + SELF_VIEW_MARGIN}px`;
+    els.localVideo.style.top = `${y + SELF_VIEW_MARGIN}px`;
+    return { x: room.w ? x / room.w : 0, y: room.h ? y / room.h : 0 };
+  }
+
+  /** Puts the self view where it was left: same share of the screen after a resize or rotation. */
+  function applySelfViewPos() {
+    if (els.localVideo.hidden || !selfViewPos) return;
+    const room = selfViewRoom();
+    placeSelfView(
+      SELF_VIEW_MARGIN + selfViewPos.x * room.w,
+      SELF_VIEW_MARGIN + selfViewPos.y * room.h,
+    );
+  }
+
+  function saveSelfViewPos(pos) {
+    selfViewPos = pos;
+    try {
+      localStorage.setItem(SELF_VIEW_KEY, JSON.stringify(pos));
+    } catch {
+      /* storage blocked: kept for this visit */
+    }
+  }
+
+  const selfDrag = { id: null, dx: 0, dy: 0 };
+
+  els.localVideo.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    event.preventDefault();
+    const view = els.localVideo.getBoundingClientRect();
+    selfDrag.id = event.pointerId;
+    selfDrag.dx = event.clientX - view.left;
+    selfDrag.dy = event.clientY - view.top;
+    els.localVideo.setPointerCapture(event.pointerId);
+    els.localVideo.classList.add("dragging");
+  });
+
+  els.localVideo.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== selfDrag.id) return;
+    const panel = els.inCallPanel.getBoundingClientRect();
+    placeSelfView(
+      event.clientX - panel.left - selfDrag.dx,
+      event.clientY - panel.top - selfDrag.dy,
+    );
+  });
+
+  function endSelfDrag(event) {
+    if (event.pointerId !== selfDrag.id) return;
+    selfDrag.id = null;
+    els.localVideo.classList.remove("dragging");
+    if (els.localVideo.classList.contains("placed")) {
+      const panel = els.inCallPanel.getBoundingClientRect();
+      const view = els.localVideo.getBoundingClientRect();
+      saveSelfViewPos(placeSelfView(view.left - panel.left, view.top - panel.top));
+    }
+  }
+
+  els.localVideo.addEventListener("pointerup", endSelfDrag);
+  els.localVideo.addEventListener("pointercancel", endSelfDrag);
+
+  // Arrow keys move it too (Shift: bigger steps); Home puts it back in its corner.
+  els.localVideo.addEventListener("keydown", (event) => {
+    if (event.key === "Home") {
+      event.preventDefault();
+      selfViewPos = null;
+      try {
+        localStorage.removeItem(SELF_VIEW_KEY);
+      } catch {
+        /* ignore */
+      }
+      els.localVideo.classList.remove("placed");
+      els.localVideo.style.left = "";
+      els.localVideo.style.top = "";
+      return;
+    }
+    const step = event.shiftKey ? 0.25 : 0.05;
+    const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+    const move = moves[event.key];
+    if (!move) return;
+    event.preventDefault();
+    const room = selfViewRoom();
+    const view = els.localVideo.getBoundingClientRect();
+    const now = {
+      x: room.w ? (view.left - room.panel.left - SELF_VIEW_MARGIN) / room.w : 0,
+      y: room.h ? (view.top - room.panel.top - SELF_VIEW_MARGIN) / room.h : 0,
+    };
+    const next = {
+      x: Math.min(1, Math.max(0, now.x + move[0])),
+      y: Math.min(1, Math.max(0, now.y + move[1])),
+    };
+    saveSelfViewPos(next);
+    applySelfViewPos();
+  });
+
+  window.addEventListener("resize", applySelfViewPos);
+
   function showVideoStage() {
     state.remoteCameraOn = true;
     els.inCallPanel.classList.add("video-mode");
     els.videoStage.hidden = false;
     els.cameraBtn.hidden = false;
     paintLocalPreview();
+    requestAnimationFrame(applySelfViewPos); // once it has a size
     updateRemoteVideoView();
     void updateFlipButton();
   }
@@ -1620,6 +1750,7 @@
     els.flipBtn.hidden = true;
     els.remoteVideo.srcObject = null;
     els.localVideo.srcObject = null;
+    els.localVideo.hidden = true;
     els.inCallLabel.textContent = "In call";
     state.remoteCameraOn = true;
     state.remoteVideoLive = false;
